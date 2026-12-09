@@ -27,9 +27,9 @@
   const crops={acordando:[.16,.06,.54],escritorio:[.20,.05,.46],area:[.23,.015,.43],livre:[.23,.0,.49],academia:[.23,.0,.49],casa:[.20,.0,.46],dormindo:[.16,.12,.55],praia:[.21,.10,.50]};
   let shown='',requested='';
   const icon=document.getElementById('dailyFavicon');
-  const elements=['loginMascot','dashboardMascot','headerMascot'].map(id=>document.getElementById(id)).filter(Boolean);
+  const elements=['loginMascot','dashboardMascot'].map(id=>document.getElementById(id)).filter(Boolean);
   const defaultIcon=new Image();
-  defaultIcon.onload=()=>{if(!shown&&icon){icon.type='image/png';icon.href='./mascote-icone.png'}};
+  defaultIcon.onload=()=>{const header=document.getElementById('headerMascot');if(header){header.src='./mascote-icone.png';header.alt='Daily — capivara engenheira';header.hidden=false;}if(!shown&&icon){icon.type='image/png';icon.href='./mascote-icone.png'}};
   defaultIcon.src='./mascote-icone.png';
   function update(){
     const key=sceneAt(new Date());
