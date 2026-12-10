@@ -1,0 +1,134 @@
+// CapiDaily — sessão de foco, independente das abas de tarefas.
+export function initFocus(bridge) {
+  const $=id=>document.getElementById(id);
+  const dialog=$('focusDialog'), button=$('focusOpen');
+  let session=null, interval=null, saving=false, audio=null, wake=null, saved=false, completing=false;
+  const fmtDay=t=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}).format(new Date(t));
+  const fmtTime=t=>new Intl.DateTimeFormat('en-GB',{timeZone:'America/Sao_Paulo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(t));
+  const uuid=()=>globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
+  const make=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;return n};
+  function message(text){$('focusNotice').textContent=text||''}
+  function stage(name){for(const k of ['Setup','Running','Review'])$('focus'+k).hidden=k.toLowerCase()!==name;}
+  function setup() {
+    if(session){if(!dialog.open)dialog.showModal();return;}
+    const ctx=bridge.context(), select=$('focusTask');
+    select.replaceChildren(new Option('Escolha uma pendência…',''),new Option('Outra atividade (sem pendência)','custom'));
+    for(const t of ctx.tasks.filter(t=>!['Concluída','Cancelada','Aguardando terceiro'].includes(t.a[7])))select.append(new Option(t.a[0]+' — '+t.a[2],t.a[0]));
+    const next=ctx.agenda.filter(t=>t.a[0]===fmtDay(Date.now())).map(t=>t.a[8]||'').sort().at(-1);
+    const planned=ctx.agenda.find(t=>t.a[0]===fmtDay(Date.now())&&t.a[8]===next&&t.a[6]==='Tarefa'&&t.a[1]<=fmtTime(Date.now())&&t.a[2]>fmtTime(Date.now()));
+    const suggested=String(planned?.a[4]||'').split(',').map(x=>x.trim()).find(id=>Array.from(select.options).some(o=>o.value===id));
+    select.value=suggested||'';$('focusCustom').value='';$('focusCustomWrap').hidden=true;$('focusGoal').value='';$('focusMinutes').value='25';$('focusSound').checked=true;$('focusKeepAwake').checked=false;
+    $('focusPrep').querySelectorAll('input[type=checkbox]').forEach(x=>x.checked=false);
+    message('');stage('setup');showDuration();if(!dialog.open)dialog.showModal();
+  }
+  function showDuration(){
+    const n=Number($('focusMinutes').value);
+    $('focusDurationPresets').querySelectorAll('button').forEach(b=>{const a=Number(b.dataset.minutes)===n;b.classList.toggle('selected',a);b.setAttribute('aria-pressed',String(a));});
+    $('focusWarning').textContent=conflict(n)||'';
+  }
+  function conflict(n){
+    if(!Number.isInteger(n)||n<1||n>45)return '';
+    const now=Date.now(), day=fmtDay(now), end=now+n*60000, ctx=bridge.context();
+    const todayRows=ctx.agenda.filter(t=>t.a[0]===day||t.a[0]===day.split('-').reverse().join('/'));
+    const latest=todayRows.map(t=>t.a[8]||'').sort((a,b)=>(Date.parse(a)||0)-(Date.parse(b)||0)||a.localeCompare(b)).at(-1);
+    const event=todayRows.filter(t=>t.a[8]===latest&&t.a[6]==='Compromisso').map(t=>({a:t.a,start:Date.parse(day+'T'+String(t.a[1]).slice(0,5)+':00-03:00'),end:Date.parse(day+'T'+String(t.a[2]).slice(0,5)+':00-03:00')})).find(t=>t.start<end&&t.end>now);
+    return event?'Atenção: a sessão coincide com '+event.a[3]+' ('+event.a[1]+'–'+event.a[2]+'). Ajuste o tempo ou confirme que pode continuar.':'';
+  }
+  function remain(now=Date.now()){return session?Math.max(0,session.running?session.deadline-now:session.remaining):0;}
+  function elapsed(now=Date.now()){return session?Math.max(0,session.duration-remain(now)):0;}
+  const asClock=ms=>{const sec=Math.ceil(ms/1000);return String(Math.floor(sec/60)).padStart(2,'0')+':'+String(sec%60).padStart(2,'0');};
+  function draw(){
+    if(!session||session.ended)return;
+    const left=remain();$('focusClock').textContent=asClock(left);
+    $('focusRing').setAttribute('stroke-dashoffset',String(540.354*(1-left/session.duration)));
+    $('focusState').textContent=session.running?'EM FOCO':'EM PAUSA';
+    $('focusToggle').textContent=session.running?'Pausar':'Retomar';
+    if(left===0&&session.running)end('Tempo esgotado');
+  }
+  function prepareAudio(){
+    if(!$('focusSound').checked)return;
+    try{const C=window.AudioContext||window.webkitAudioContext;if(C){audio=new C();audio.resume().catch(()=>{});}}catch{}
+  }
+  function beep(){if(!session?.sound||!audio)return;try{if(audio.state!=='running')return;for(let i=0;i<3;i++){const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime+i*.25;o.frequency.value=i===2?784:523;g.gain.setValueAtTime(.001,t);g.gain.exponentialRampToValueAtTime(.12,t+.02);g.gain.exponentialRampToValueAtTime(.001,t+.19);o.connect(g);g.connect(audio.destination);o.start(t);o.stop(t+.2);}}catch{}}
+  async function acquireWake(){
+    if(!session?.keepAwake||!session.running||document.visibilityState!=='visible'||!navigator.wakeLock||wake)return;
+    try{const w=await navigator.wakeLock.request('screen');if(!session?.running||session.ended){await w.release();return;}wake=w;w.addEventListener('release',()=>{if(wake===w)wake=null;});}catch{}
+  }
+  function releaseWake(){const w=wake;wake=null;if(w)w.release().catch(()=>{});}
+  function start(){
+    const ctx=bridge.context(), val=$('focusTask').value, minutes=Number($('focusMinutes').value);
+    const task=ctx.tasks.find(t=>t.a[0]===val);
+    const activity=val==='custom'?$('focusCustom').value.trim():task?.a[2];
+    if(!activity){message('Escolha uma pendência ou descreva a atividade.');return;}
+    if(!Number.isInteger(minutes)||minutes<1||minutes>45){message('Escolha uma duração inteira entre 1 e 45 minutos.');return;}
+    const goal=$('focusGoal').value.trim();if(!goal){message('Defina o resultado que pretende alcançar nesta sessão.');return;}
+    const warning=conflict(minutes);if(warning&&!window.confirm(warning+' Continuar mesmo assim?'))return;
+    const prep=Array.from($('focusPrep').querySelectorAll('input[type=checkbox]')).map(x=>({name:x.dataset.label,checked:x.checked}));
+    prepareAudio();const now=Date.now();
+    session={id:'F-'+uuid(),file:ctx.file,demo:ctx.demo,taskId:task?.a[0]||'',activity,goal,prep,started:now,duration:minutes*60000,remaining:minutes*60000,deadline:now+minutes*60000,running:true,pauseStarted:null,pauseMs:0,interruptions:0,thoughts:[],sound:$('focusSound').checked,keepAwake:$('focusKeepAwake').checked,ended:false};
+    saved=false;message('');$('focusActivity').textContent=activity;$('focusTarget').textContent=goal;$('focusThoughtCount').textContent='';$('focusThought').value='';$('focusParking').hidden=true;stage('running');draw();interval=setInterval(draw,250);acquireWake();
+  }
+  function toggle(){
+    if(!session||session.ended)return;
+    const now=Date.now();if(session.running){const r=remain(now);if(!r){end('Tempo esgotado');return;}session.remaining=r;session.running=false;session.pauseStarted=now;session.interruptions++;releaseWake();}else{session.pauseMs+=Math.max(0,now-session.pauseStarted);session.pauseStarted=null;session.running=true;session.deadline=now+session.remaining;acquireWake();}
+    draw();
+  }
+  function park(){
+    const text=$('focusThought').value.trim();if(!text||!session||session.ended)return;
+    session.thoughts.push({id:'P-'+uuid(),at:new Date().toISOString(),text});$('focusThought').value='';$('focusParking').hidden=true;$('focusThoughtCount').textContent=session.thoughts.length+' pensamento(s) guardado(s) nesta sessão. Sincroniza ao encerrar.'; $('focusCapture').focus();
+  }
+  function end(reason){
+    if(!session||session.ended)return;const now=Date.now();
+    // Usa a hora limite real, e não a hora de retomada do navegador.
+    const finished=session.running?Math.min(now,session.deadline):now;
+    session.remaining=remain(finished);
+    if(!session.running&&session.pauseStarted!==null)session.pauseMs+=Math.max(0,finished-session.pauseStarted);
+    session.running=false;session.ended=true;session.finished=finished;session.reason=reason;
+    clearInterval(interval);interval=null;releaseWake();if(reason==='Tempo esgotado')beep();
+    const draft=$('focusThought').value.trim();if(draft){session.thoughts.push({id:'P-'+uuid(),at:new Date().toISOString(),text:draft});$('focusThought').value='';}
+    $('focusSummary').textContent=session.activity;
+    $('focusResultTime').textContent=asClock(elapsed());
+    $('focusResultThoughts').textContent=session.thoughts.length+' pensamento(s) estacionado(s)';
+    $('focusOutcome').value='';$('focusResume').value='';$('focusSave').hidden=false;$('focusSave').disabled=false;$('focusSave').textContent='Salvar sessão';$('focusDone').hidden=true;$('focusCompleteTask').hidden=true;$('focusCompleteTask').disabled=false;$('focusReviewFields').hidden=false;
+    stage('review');message('');$('focusOutcome').focus();
+  }
+  async function save(){
+    if(!session?.ended||saving||saved)return;
+    const outcome=$('focusOutcome').value;if(!outcome){message('Informe como foi a sessão.');return;}
+    saving=true;$('focusSave').disabled=true;message('Salvando…');
+    const round=ms=>Math.round(ms/6000)/10;
+    const row=[session.id,fmtDay(session.started),session.taskId,session.activity,session.goal,new Date(session.started).toISOString(),new Date(session.finished).toISOString(),session.duration/60000,round(elapsed()),round(session.pauseMs),session.interruptions,outcome,$('focusResume').value.trim(),session.prep.map(p=>p.name+': '+(p.checked?'Sim':'Não')).join('; '),session.reason,'CapiDaily'];
+    const thoughts=session.thoughts.map(t=>[t.id,session.id,t.at,t.text,'Aguardando análise','','CapiDaily']);
+    try{
+      await bridge.save(session,row,thoughts);
+      saved=true;$('focusSave').hidden=true;$('focusReviewFields').hidden=true;$('focusDone').hidden=false;$('focusCompleteTask').hidden=!session.taskId;
+      message(session.demo?'Sessão de demonstração: nenhum dado gravado.':'Sessão salva e conferida na planilha.'); 
+    }catch(e){message('Não consegui confirmar a gravação. Os dados continuam nesta tela; tente salvar novamente. '+(e?.message||''));}
+    finally{saving=false;$('focusSave').disabled=false;}
+  }
+  async function completeTask(){
+    if(!saved||!session?.taskId||completing)return;
+    completing=true;$('focusCompleteTask').disabled=true;
+    try{await bridge.complete(session);$('focusCompleteTask').hidden=true;message(session.demo?'Pendência de demonstração concluída.':'Pendência concluída e conferida na planilha.');}catch(e){message('Sessão já salva. Não foi possível confirmar a conclusão da pendência. '+(e?.message||''));$('focusCompleteTask').disabled=false;}finally{completing=false;}
+  }
+  function close(){if(saving||completing)return;if(session&&!saved&&!window.confirm('Sair sem salvar esta sessão e seus pensamentos?'))return;clearInterval(interval);interval=null;releaseWake();if(audio){audio.close().catch(()=>{});audio=null;}session=null;saved=false;dialog.close();message('');}
+  button.addEventListener('click',setup);
+  $('focusCancel').addEventListener('click',close);
+  $('focusTask').addEventListener('change',()=>{$('focusCustomWrap').hidden=$('focusTask').value!=='custom';});
+  $('focusMinutes').addEventListener('input',showDuration);
+  $('focusDurationPresets').addEventListener('click',e=>{const b=e.target.closest('button[data-minutes]');if(b){$('focusMinutes').value=b.dataset.minutes;showDuration();}});
+  $('focusStart').addEventListener('click',start);
+  $('focusToggle').addEventListener('click',toggle);
+  $('focusEnd').addEventListener('click',()=>{if(window.confirm('Encerrar a sessão agora? O tempo dedicado será registrado.'))end('Encerrada manualmente');});
+  $('focusCapture').addEventListener('click',()=>{$('focusParking').hidden=!$('focusParking').hidden;if(!$('focusParking').hidden)$('focusThought').focus();});
+  $('focusPark').addEventListener('click',park);
+  $('focusSave').addEventListener('click',save);
+  $('focusCompleteTask').addEventListener('click',completeTask);
+  $('focusDone').addEventListener('click',close);
+  $('focusDiscard').addEventListener('click',close);
+  dialog.addEventListener('cancel',e=>{e.preventDefault();if(!session)close();});
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&session&&!session.ended){draw();acquireWake();}});
+  window.addEventListener('pageshow',()=>{if(session&&!session.ended){draw();acquireWake();}});
+  window.addEventListener('beforeunload',e=>{if(session&&!saved){e.preventDefault();e.returnValue='';}});
+  return {hasUnsaved:()=>Boolean(session&&!saved),isOpen:()=>dialog.open};
+}
