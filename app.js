@@ -12,10 +12,19 @@ $('saveAddress').onclick=()=>run(()=>{const id=parseAddress($('sheetAddress').va
 const stamp=()=>new Date().toISOString();
 const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}).format(new Date());
 const note=x=>$('notice').textContent=x;
+let undoRecord=null,undoTimer=null,feedbackTimer=null;const selectedSuggestions=new Set();const searches={tasks:'',history:'',triage:''};
 const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
-const btn=(text,fn)=>{const b=node('button',text);b.type='button';b.onclick=()=>run(fn);return b};
-async function run(fn){if(busy)return;busy=true;try{note('');await fn()}catch(e){note(e.message||'Erro inesperado')}finally{busy=false}}
-function reset(){token='';expires=0;file='';demo=false;tasks=[];suggestions=[];agenda=[];focusRows=null;editing=null;tab='tasks';taskView='list';taskFilter='today';$('appMenu').open=false;for(const k of ['deadlineFilter','categoryFilter','durationFilter'])$(k).value='all';$('description').value='';$('view').replaceChildren();$('metrics').replaceChildren();$('editor').close();$('dashboard').hidden=true;$('tools').hidden=true;$('login').hidden=false}
+const btn=(text,fn,label)=>{const b=node('button',text);b.type='button';b.onclick=()=>run(fn,label);return b};
+function feedback(kind,text,auto=false){clearTimeout(feedbackTimer);const box=$('operationFeedback');box.hidden=!text;box.dataset.kind=kind;$('operationMessage').textContent=text;$('operationSpinner').hidden=kind!=='loading';$('operationDismiss').hidden=kind==='loading';if(auto&&text)feedbackTimer=setTimeout(()=>{if(!busy)box.hidden=true},5500)}
+function setBusy(value){busy=value;document.body.classList.toggle('operation-busy',value);$('view').setAttribute('aria-busy',String(value));for(const id of ['add','refresh','logout','connect','chooseSheet','demo','saveAddress','saveTask','close','undoComplete','focusOpen'])$(id).disabled=value;for(const b of document.querySelectorAll('#view button,#view input[type="checkbox"]'))b.disabled=value||b.dataset.disabled==='true'}
+async function run(fn,label='Processando…',success=''){if(busy)return;setBusy(true);try{note('');feedback('loading',label);const result=await fn();if(success)feedback('success',success,true);else if($('operationFeedback').dataset.kind==='loading')feedback('info','');return result}catch(e){feedback('error',e.message||'Não foi possível concluir.');}finally{setBusy(false)}}
+$('operationDismiss').onclick=()=>feedback('info','');
+function clearUndo(){clearTimeout(undoTimer);undoRecord=null;$('undoBar').hidden=true}
+function offerUndo(record){clearUndo();undoRecord=record;$('undoMessage').textContent='Tarefa concluída: '+record.title;$('undoBar').hidden=false;undoTimer=setTimeout(clearUndo,30000)}
+$('undoDismiss').onclick=clearUndo;
+$('undoComplete').onclick=()=>run(undoCompletion,'Restaurando tarefa…');
+
+function reset(){clearUndo();selectedSuggestions.clear();for(const k of Object.keys(searches))searches[k]='';$('taskSearch').value='';token='';expires=0;file='';demo=false;tasks=[];suggestions=[];agenda=[];focusRows=null;editing=null;tab='tasks';taskView='list';taskFilter='today';$('appMenu').open=false;for(const k of ['deadlineFilter','categoryFilter','durationFilter'])$(k).value='all';$('description').value='';$('view').replaceChildren();$('metrics').replaceChildren();$('editor').close();$('dashboard').hidden=true;$('tools').hidden=true;$('login').hidden=false}
 function auth(){return new Promise((ok,fail)=>{if(!window.google?.accounts?.oauth2)return fail(Error('Google Identity indisponível.'));google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope,callback:r=>{if(r.error)return fail(Error(r.error));token=r.access_token;expires=Date.now()+Number(r.expires_in||3600)*1000;ok()},error_callback:()=>fail(Error('Autorização cancelada ou bloqueada.'))}).requestAccessToken({prompt:''})})}
 function pick(){return new Promise((ok,fail)=>{if(!window.gapi)return fail(Error('Picker indisponível.'));gapi.load('picker',{callback:()=>{try{new google.picker.PickerBuilder().addView(new google.picker.DocsView(google.picker.ViewId.SPREADSHEETS)).setDeveloperKey(PICKER_KEY).setOAuthToken(token).setAppId(PROJECT_NUMBER).setOrigin(location.origin).setCallback(d=>{if(d.action===google.picker.Action.PICKED)ok(d.docs[0].id);if(d.action===google.picker.Action.CANCEL)fail(Error('Seleção cancelada.'))}).build().setVisible(true)}catch(e){fail(e)}},onerror:()=>fail(Error('Picker indisponível.')),timeout:15000,ontimeout:()=>fail(Error('Tempo limite do Picker.'))})})}
 async function api(path,body,method='POST'){if(!token||Date.now()>=expires){reset();throw Error('Sessão expirada. Conecte novamente.')}const res=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(file)+path,{method:body===undefined?'GET':method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});if(res.status===401){reset();throw Error('Sessão expirada.')}if(!res.ok){const err=Error('Sheets: '+res.status+' '+((await res.json().catch(()=>({}))).error?.message||''));err.status=res.status;throw err;}return res.json()}
@@ -24,18 +33,39 @@ const rows=v=>(v||[]).slice(1).map((a,i)=>({a,row:i+2})).filter(x=>x.a[0]);
 async function load(){if(!demo){const d=await api('/values:batchGet?'+ranges.map(r=>'ranges='+encodeURIComponent(r)).join('&'));const v=d.valueRanges||[];if(v.length!==3||v[0].values?.[0]?.[0]!=='ID'||v[1].values?.[0]?.[0]!=='ID'||v[2].values?.[0]?.[0]!=='Data')throw Error('Estrutura da planilha incompatível.');[tasks,suggestions,agenda]=v.map(x=>rows(x.values));focusRows=null;try{const f=await api('/values/'+encodeURIComponent("'Sessões de foco'!A1:P"));if(f.values?.[0]?.[0]==='ID sessão'&&f.values[0][8]==='Foco efetivo (min)')focusRows=rows(f.values);}catch(e){if(!token)throw e;}}render()}
 function show(){$('login').hidden=true;$('dashboard').hidden=false;$('tools').hidden=false;render()}
 async function connect(usePicker=false){try{if(!token||Date.now()>=expires)await auth();const address=parseAddress($('sheetAddress').value)||savedAddress();if(usePicker||!address){if(!usePicker){$('connectionSettings').open=true;throw Error('Informe o endereço da planilha ou autorize pelo Picker.');}if(PICKER_KEY==='COLE_A_CHAVE_AQUI')throw Error('Chave Picker não configurada.');file=await pick();}else file=address;const m=await api('?fields=properties(title)');if(m.properties.title!=='Gestor Pessoal — Trabalho e Vida')throw Error('Selecione somente a planilha do Daily.');await load();saveAddress(file);show();}catch(e){reset();if(e.status===403||e.status===404){$('connectionSettings').open=true;throw Error('A planilha não está acessível para esta conta/aplicação. Autorize pelo Picker em uma rede permitida ou consulte a TI.');}throw e;}}
-$('connect').onclick=()=>run(()=>connect(false));
-$('chooseSheet').onclick=()=>run(()=>connect(true));
+$('connect').onclick=()=>run(()=>connect(false),'Conectando ao Google…','Conexão realizada.')
+$('chooseSheet').onclick=()=>run(()=>connect(true),'Autorizando planilha…','Planilha conectada.')
 $('demo').onclick=()=>run(()=>{demo=true;tasks=[{row:2,a:['T0001','Trabalho','Exemplo: revisar documento',today(),'','30','Alta','Pendente']},{row:3,a:['V0001','Vida','Exemplo: organizar compras',today(),'','20','Média','Pendente']}];suggestions=[{row:2,a:['S0001','Vida','Exemplo: confirmar compromisso',today(),'','10','Média','Demo','','Aguardando aprovação']}];const version=stamp();agenda=[{a:[today(),'09:00','09:30','Exemplo: revisar documento','T0001','Trabalho','Tarefa','Exemplo de planejamento',version,'Demo']},{a:[today(),'09:30','09:50','Exemplo: organizar compras','V0001','Vida','Tarefa','Exemplo de planejamento',version,'Demo']}];focusRows=[];show();note('Demonstração: dados fictícios.')});
 $('logout').onclick=()=>{if(focusMode.hasUnsaved()){note('Encerre e salve a sessão de foco antes de sair.');return;}const t=token;reset();if(t)google.accounts.oauth2.revoke(t,()=>{});note('Sessão encerrada.')};
 // Navigation and date/duration presentation.
-$('refresh').onclick=()=>{$('appMenu').open=false;run(load)};
+$('refresh').onclick=()=>{$('appMenu').open=false;run(load,'Atualizando dados…','Dados atualizados.')};
 $('compact').onclick=()=>{const compact=document.body.classList.toggle('compact');$('compact').setAttribute('aria-pressed',String(compact));$('appMenu').open=false;};
-$('nav').onclick=e=>{const b=e.target.closest('[data-tab]');if(b){tab=b.dataset.tab;render();}};
+$('nav').onclick=e=>{const b=e.target.closest('[data-tab]');if(b){tab=b.dataset.tab;$('taskSearch').value=searches[tab]||'';render();}};
 $('viewSwitch').onclick=e=>{const b=e.target.closest('[data-view]');if(b){taskView=b.dataset.view;render();}};
 $('quickFilters').onclick=e=>{const b=e.target.closest('[data-filter]');if(b){taskFilter=b.dataset.filter;render();}};
 $('clearFilters').onclick=()=>{for(const k of ['deadlineFilter','categoryFilter','durationFilter'])$(k).value='all';render()};
 for(const k of ['deadlineFilter','categoryFilter','durationFilter'])$(k).onchange=render;
+function normalized(s){return String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim()}
+function matchesSearch(t,query){const words=normalized(query).split(/\s+/).filter(Boolean);const hay=normalized([t.a[0],t.a[2]].join(' '));return words.every(word=>hay.includes(word))}
+function clearAllFilters(){taskFilter='all';for(const k of ['deadlineFilter','categoryFilter','durationFilter'])$(k).value='all';searches[tab]='';$('taskSearch').value='';render()}
+$('taskSearch').oninput=()=>{searches[tab]=$('taskSearch').value;render()};
+$('clearSearch').onclick=()=>{searches[tab]='';$('taskSearch').value='';render();$('taskSearch').focus()};
+$('clearAllFilters').onclick=clearAllFilters;
+function filterState(){
+ const out=[],labels={today:'Hoje',late:'Atrasadas',quick:'Rápidas'};
+ if(taskFilter!=='all')out.push({label:labels[taskFilter],clear:()=>{taskFilter='all'}});
+ const names={deadlineFilter:{today:'Vencem hoje',week:'Próximos 7 dias',none:'Sem prazo'},categoryFilter:{Trabalho:'Trabalho',Vida:'Vida'},durationFilter:{quick:'Menos de 5min'}};
+ for(const id of Object.keys(names)){const val=$(id).value;if(val!=='all')out.push({label:names[id][val]||val,clear:()=>{$(id).value='all'}})}
+ return out;
+}
+function renderFilterSummary(){
+ const searchVisible=tab!=='tasks'||taskView==='list';$('searchPanel').hidden=!searchVisible;$('clearSearch').hidden=!searches[tab];$('resultCount').textContent='';
+ const filters=tab==='tasks'&&taskView==='list'?filterState():[];
+ $('filterSummary').hidden=!filters.length;$('activeFilters').replaceChildren(...filters.map(f=>{const b=node('button',f.label+' ×','filter-remove');b.type='button';b.setAttribute('aria-label','Remover filtro '+f.label);b.onclick=()=>{f.clear();render()};return b}));
+ const extra=filters.filter(f=>!['Hoje','Atrasadas','Rápidas'].includes(f.label)).length;const summary=$('extraFilters').querySelector('summary');if(summary)summary.textContent='Mais filtros'+(extra?' ('+extra+')':'');
+}
+function countResults(n,total){$('resultCount').textContent=n+' de '+total+' '+(tab==='triage'?'sugestões':'atividades')}
+
 const active=t=>!['Concluída','Cancelada'].includes(t.a[7]);
 const executable=t=>active(t)&&t.a[7]!=='Aguardando terceiro';
 const zone='America/Sao_Paulo';
@@ -101,7 +131,7 @@ function renderSummary(plan,open){
 function taskCard(t,history=false){
  const a=t.a,c=node('article',null,'task-card'+(overdue(t)?' late':'')+(history?' history-card':'')),d=node('div',null,'task-content');
  if(!history){
-  const check=node('button','','task-check');check.type='button';check.setAttribute('aria-label','Concluir '+a[2]);check.onclick=()=>run(()=>status(t,'Concluída'));c.append(check);
+  const check=node('button','','task-check');check.type='button';check.setAttribute('aria-label','Concluir '+a[2]);check.onclick=()=>run(()=>completeWithUndo(t),'Concluindo tarefa…');c.append(check);
  }else c.append(node('span',a[7]==='Concluída'?'✓':'×','history-icon '+(a[7]==='Concluída'?'completed':'cancelled')));
  const title=node('strong',a[2],'task-title');d.append(title);
  const meta=node('div',null,'task-meta');meta.append(node('span',a[0]+' · '+a[1]),node('span',duration(a[5])));
@@ -112,9 +142,9 @@ function taskCard(t,history=false){
  if(history){const actual=dateValue(a[10]),fallback=dateValue(a[11])||dateValue(a[3]);d.append(node('p',actual?'Atualizada em '+dateLabel(actual):fallback?'Última data disponível: '+dateLabel(fallback):'Atualização sem data registrada','history-date'));}
  c.append(d);
  const actions=node('details',null,'task-actions'),summary=node('summary','⋯');summary.setAttribute('aria-label','Ações para '+a[2]);actions.append(summary);const menu=node('div',null,'task-menu');
- if(history)menu.append(btn('Reabrir',()=>status(t,'Pendente')));else{
+ if(history)menu.append(btn('Reabrir',async()=>{await status(t,'Pendente');feedback('success','Tarefa reaberta.',true)}));else{
   menu.append(btn('Editar',()=>openEditor(t)));
-  for(const st of ['Pendente','Em andamento','Aguardando terceiro','Cancelada'])if(st!==a[7])menu.append(btn(st==='Cancelada'?'Cancelar tarefa':'Marcar: '+st,()=>{if(st==='Cancelada'&&!window.confirm('Cancelar esta tarefa? Ela ficará no histórico.'))return;return status(t,st)}));
+  for(const st of ['Pendente','Em andamento','Aguardando terceiro','Cancelada'])if(st!==a[7])menu.append(btn(st==='Cancelada'?'Cancelar tarefa':'Marcar: '+st,()=>{if(st==='Cancelada'&&!window.confirm('Cancelar esta tarefa? Ela ficará no histórico.'))return;return status(t,st).then(()=>feedback('success','Status atualizado.',true))}));
  }
  actions.append(menu);c.append(actions);return c
 }
@@ -137,37 +167,120 @@ function render(){
  document.querySelectorAll('[data-tab]').forEach(b=>{const selected=b.dataset.tab===tab;b.classList.toggle('active',selected);if(selected)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
  document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===taskView)));
  document.querySelectorAll('[data-filter]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.filter===taskFilter)));
- const v=$('view');v.replaceChildren();
+ const v=$('view');v.replaceChildren();renderFilterSummary();
  if(tab==='tasks'){
   renderSummary(plan,open);
   $('taskSubtitle').textContent=taskView==='agenda'?'Planejamento de hoje, independente dos filtros da lista.':'Hoje inclui o planejamento, vencimentos de hoje e atrasos.';
   if(taskView==='agenda'){showAgenda(v,plan,open);return;}
-  const visible=open.filter(t=>filtered(t,plan)).sort(sortTasks);
+  const visible=open.filter(t=>filtered(t,plan)&&matchesSearch(t,searches.tasks)).sort(sortTasks);countResults(visible.length,open.length);
   for(const cat of ['Trabalho','Vida'])groupTasks(v,cat,visible.filter(t=>t.a[1]===cat&&executable(t)));
   groupTasks(v,'Aguardando terceiros',visible.filter(t=>!executable(t)));
-  if(!visible.length)v.append(node('p',taskFilter==='today'?'Nenhuma pendência para hoje neste filtro. Consulte Todas para ver o restante.':'Nenhuma pendência neste filtro.','empty'));
+  if(!visible.length){const empty=node('div',null,'empty');empty.append(node('p',searches.tasks?'Nenhuma atividade encontrada com esta pesquisa e filtros.':taskFilter==='today'?'Nenhuma pendência para hoje neste filtro. Consulte Todas para ver o restante.':'Nenhuma pendência neste filtro.'),btn('Limpar pesquisa e filtros',()=>clearAllFilters()));v.append(empty)}
  }else if(tab==='history'){
-  v.append(node('h2','Histórico'),node('p','Concluídas e canceladas · atualização mais recente primeiro.','subtle'));const list=sortedHistory(tasks.filter(t=>!active(t)));let last=null;
+  v.append(node('h2','Histórico'),node('p','Concluídas e canceladas · atualização mais recente primeiro.','subtle'));const history=tasks.filter(t=>!active(t)),list=sortedHistory(history.filter(t=>matchesSearch(t,searches.history)));countResults(list.length,history.length);let last=null;
   for(const t of list){const day=updated(t)?.day||'unknown';if(day!==last){v.append(node('h3',day==='unknown'?'Sem data registrada':day===today()?'Hoje · '+day.split('-').reverse().join('/'):day.split('-').reverse().join('/'),'history-group'));last=day;}v.append(taskCard(t,true))}
-  if(!list.length)v.append(node('p','Nenhuma atividade no histórico.','empty'));
+  if(!list.length)v.append(node('p',searches.history?'Nenhuma atividade corresponde à pesquisa.':'Nenhuma atividade no histórico.','empty'));
  }else{
-  v.append(node('h2','Triagem'),node('p','Revise as sugestões antes de adicioná-las às tarefas.','subtle'));
-  for(const t of pending){const a=t.a,c=card(a[2],[a[0],a[1],'Prioridade '+(a[6]||'não definida'),duration(a[5]),a[4]?'Prazo: '+(dateValue(a[4])?dateLabel(dateValue(a[4])):a[4]):'Sem prazo'].join(' · '));c.querySelector('.detail').append(node('p','Origem: '+(a[7]||'Não informada'),'subtle'));c.append(btn('Aprovar',()=>decide(t,true)),btn('Rejeitar',()=>decide(t,false)));v.append(c)}
-  if(!pending.length)v.append(node('p','Nenhuma sugestão aguardando decisão.','empty'));
+  renderTriage(v,pending);
+
  }
+}
+function renderTriage(v,pending){
+ const currentIds=new Set(pending.map(t=>t.a[0]));for(const id of selectedSuggestions)if(!currentIds.has(id))selectedSuggestions.delete(id);
+ const visible=pending.filter(t=>matchesSearch(t,searches.triage));countResults(visible.length,pending.length);
+ v.append(node('h2','Triagem'),node('p','Revise o contexto das sugestões antes de decidir. Aprovar adiciona ao checklist; rejeitar mantém apenas o registro da sugestão.','subtle'));
+ if(!pending.length){v.append(node('p','Nenhuma sugestão aguardando decisão.','empty'));return;}
+ const toolbar=node('div',null,'triage-toolbar'),selection=node('label',null,'triage-select-all'),all=node('input');all.type='checkbox';all.setAttribute('aria-label','Selecionar sugestões visíveis');selection.append(all,node('span','Selecionar visíveis'));const count=node('span','','triage-selection-count'),actions=node('div',null,'triage-batch-actions'),approve=btn('Aprovar selecionadas',()=>decideMany([...selectedSuggestions],true),'Aprovando sugestões…'),reject=btn('Rejeitar selecionadas',()=>decideMany([...selectedSuggestions],false),'Rejeitando sugestões…'),clear=node('button','Limpar seleção','text-action');clear.type='button';reject.className='secondary';
+ actions.append(approve,reject,clear);toolbar.append(selection,count,actions);v.append(toolbar);
+ const boxes=[];
+ function updateSelection(){const selectedVisible=visible.filter(t=>selectedSuggestions.has(t.a[0])).length;all.checked=visible.length>0&&selectedVisible===visible.length;all.indeterminate=selectedVisible>0&&selectedVisible<visible.length;all.disabled=busy||!visible.length;all.dataset.disabled=String(!visible.length);count.textContent=selectedSuggestions.size+' selecionada(s)'+(selectedSuggestions.size>selectedVisible?' · '+(selectedSuggestions.size-selectedVisible)+' fora da pesquisa':'');for(const [id,b] of boxes)b.checked=selectedSuggestions.has(id);for(const b of [approve,reject,clear]){b.dataset.disabled=String(!selectedSuggestions.size);b.disabled=busy||!selectedSuggestions.size}}
+ all.onchange=()=>{for(const t of visible){if(all.checked)selectedSuggestions.add(t.a[0]);else selectedSuggestions.delete(t.a[0])}updateSelection()};
+ clear.onclick=()=>{selectedSuggestions.clear();updateSelection()};
+ for(const t of visible){
+  const a=t.a,c=node('article',null,'task-card triage-card'),check=node('input'),label=node('label',null,'triage-checkbox');check.type='checkbox';check.setAttribute('aria-label','Selecionar '+a[0]+': '+a[2]);check.onchange=()=>{if(check.checked)selectedSuggestions.add(a[0]);else selectedSuggestions.delete(a[0]);updateSelection()};boxes.push([a[0],check]);label.append(check);
+  const content=node('div',null,'triage-content'),meta=node('div',null,'task-meta'),tags=node('div',null,'task-tags');
+  content.append(node('strong',a[2],'task-title'));meta.append(node('span',a[0]+' · '+a[1]),node('span',duration(a[5])));content.append(meta);tags.append(node('span','Prioridade '+(a[6]||'não definida'),a[6]==='Alta'?'tag high':'tag neutral'));content.append(tags);
+  const details=node('dl',null,'triage-context');for(const [key,val] of [['Prazo',a[4]?(dateValue(a[4])?dateLabel(dateValue(a[4])):a[4]):'Sem prazo'],['Identificada',a[3]?(dateValue(a[3])?dateLabel(dateValue(a[3])):a[3]):'Não informada'],['Origem',a[7]||'Não informada'],['Referência',a[8]||'Não informada']]){details.append(node('dt',key),node('dd',val))}content.append(details);
+  const reference=String(a[8]||'').match(/\b[TV]\d{4,}\b/g)||[],related=tasks.filter(t=>reference.includes(t.a[0]));if(related.length)content.append(node('p','Possível relação com '+related.map(t=>t.a[0]+' ('+t.a[7]+')').join(', ')+'. Confira antes de aprovar como nova tarefa.','triage-warning'));
+  const buttons=node('div',null,'triage-card-actions');const ap=btn('Aprovar',()=>decideMany([a[0]],true),'Aprovando sugestão…'),re=btn('Rejeitar',()=>decideMany([a[0]],false),'Rejeitando sugestão…');re.className='secondary';buttons.append(ap,re);content.append(buttons);c.append(label,content);v.append(c)
+ }
+ if(!visible.length)v.append(node('p','Nenhuma sugestão corresponde à pesquisa.','empty'));updateSelection();
 }
 function id(cat){const p=cat==='Trabalho'?'T':'V';return p+String(Math.max(0,...tasks.map(t=>t.a[0]).filter(x=>new RegExp('^'+p+'[0-9]+$').test(x)).map(x=>Number(x.slice(1))))+1).padStart(4,'0')}
 const batch=data=>api('/values:batchUpdate',{valueInputOption:'RAW',data});
 async function append(a){if(demo){tasks.push({row:tasks.length+2,a});return}await api('/values/'+encodeURIComponent("'Pendências'!A:M")+':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',{values:[a]})}
-async function status(t,st){if(!demo)await load();const x=tasks.find(a=>a.a[0]===t.a[0]);if(!x)throw Error('Tarefa não encontrada.');const date=stamp();if(demo){x.a[7]=st;x.a[10]=date;x.a[11]=st==='Concluída'?date:''}else await batch([{range:"'Pendências'!H"+x.row,values:[[st]]},{range:"'Pendências'!K"+x.row+':L'+x.row,values:[[date,st==='Concluída'?date:'']]}]);await load()}
+async function status(t,st){
+ if(!demo)await load();const x=tasks.find(a=>a.a[0]===t.a[0]);if(!x)throw Error('Tarefa não encontrada.');
+ const prior={id:x.a[0],title:x.a[2],state:x.a[7],completed:x.a[11]||'',file,demo};if(prior.state===st)return null;
+ if(st==='Concluída'&&!active(x))throw Error('Esta tarefa já foi encerrada. Atualize a lista.');
+ const date=stamp(),completed=st==='Concluída'?date:'';
+ await writeStatus(x,st,date,completed);const checked=tasks.find(t=>t.a[0]===prior.id);
+ if(checked?.a[7]!==st||String(checked.a[10]||'')!==date||String(checked.a[11]||'')!==completed)throw Error('Não foi possível confirmar a atualização. Atualize os dados antes de tentar novamente.');
+ return {...prior,after:date};
+}
+async function writeStatus(t,state,date,completed){if(demo){t.a[7]=state;t.a[10]=date;t.a[11]=completed}else await batch([{range:"'Pendências'!H"+t.row,values:[[state]]},{range:"'Pendências'!K"+t.row+':L'+t.row,values:[[date,completed]]}]);await load()}
+async function completeWithUndo(t){const prior=await status(t,'Concluída');if(prior){offerUndo(prior);feedback('success','Conclusão confirmada.',true)}else feedback('info','A tarefa já estava concluída.',true)}
+async function undoCompletion(){
+ const r=undoRecord;if(!r)throw Error('O prazo para desfazer terminou. Use Reabrir no histórico.');if(r.file!==file||r.demo!==demo){clearUndo();throw Error('A sessão mudou. Use o histórico.')}
+ if(!demo)await load();const current=tasks.find(t=>t.a[0]===r.id);
+ if(!current||current.a[7]!=='Concluída'||String(current.a[10]||'')!==r.after){clearUndo();throw Error('A tarefa foi alterada após a conclusão. Não vou sobrescrever a alteração.')}
+ await writeStatus(current,r.state,stamp(),r.completed);const checked=tasks.find(t=>t.a[0]===r.id);if(checked?.a[7]!==r.state||String(checked.a[11]||'')!==r.completed)throw Error('Não foi possível confirmar a restauração.');
+ clearUndo();feedback('success','Conclusão desfeita. Status anterior restaurado.',true)
+}
 function setEstimate(n){const value=estimate(n);$('estimateHours').value=value===null?'':String(Math.floor(value/60));$('estimateMinutes').value=value===null?'':String(value%60);syncPresets()}
 function editorEstimate(){const h=$('estimateHours').value,m=$('estimateMinutes').value;if(h===''&&m==='')return '';const hours=Number(h||0),mins=Number(m||0),n=hours*60+mins;if(!Number.isInteger(hours)||!Number.isInteger(mins)||hours<0||hours>168||mins<0||mins>59||n>10080)throw Error('Informe uma estimativa válida de até 168h.');return n||''}
 function syncPresets(){let n;try{n=editorEstimate()}catch{n=''}document.querySelectorAll('[data-estimate]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.estimate)===n)))}
 $('estimatePresets').onclick=e=>{const b=e.target.closest('[data-estimate]');if(b)setEstimate(Number(b.dataset.estimate))};$('estimateHours').oninput=syncPresets;$('estimateMinutes').oninput=syncPresets;
 function openEditor(t=null){editing=t;$('editTitle').textContent=t?'Editar tarefa':'Nova tarefa';$('description').value=t?.a[2]||'';$('category').value=t?.a[1]||'Trabalho';$('category').disabled=!!t;$('priority').value=t?.a[6]||'Média';setEstimate(t?.a[5]||'');const d=deadline(t?.a[4]);$('due').value=d?.day||'';$('clock').value=d?.time||'';$('editorError').hidden=true;$('editor').showModal()}
 $('add').onclick=()=>openEditor();$('close').onclick=()=>$('editor').close();
-$('form').onsubmit=e=>{e.preventDefault();if(busy)return;busy=true;const save=$('saveTask');save.disabled=true;$('editorError').hidden=true;(async()=>{try{const desc=$('description').value.trim(),cat=$('category').value,priority=$('priority').value,min=editorEstimate(),due=$('due').value+($('due').value&&$('clock').value?' '+$('clock').value:'');if(!desc)throw Error('Informe a descrição.');if($('clock').value&&!$('due').value)throw Error('Informe a data do prazo ou remova a hora.');if(!demo)await load();if(editing){const t=tasks.find(x=>x.a[0]===editing.a[0]);if(!t)throw Error('Tarefa não encontrada.');if(demo)Object.assign(t.a,{2:desc,4:due,5:min,6:priority,10:stamp()});else await batch([{range:"'Pendências'!C"+t.row,values:[[desc]]},{range:"'Pendências'!E"+t.row+':G'+t.row,values:[[due,min,priority]]},{range:"'Pendências'!K"+t.row,values:[[stamp()]]}])}else await append([id(cat),cat,desc,stamp(),due,min,priority,'Pendente','Daily','',stamp(),'','']);await load();$('editor').close();note('Tarefa salva.');}catch(e){$('editorError').textContent=e.message||'Não foi possível salvar.';$('editorError').hidden=false;}finally{busy=false;save.disabled=false}})()};
-async function decide(t,approve){if(!demo)await load();const s=suggestions.find(x=>x.a[0]===t.a[0]);if(!s||s.a[9]!=='Aguardando aprovação')throw Error('Sugestão já processada.');if(approve&&!tasks.some(x=>x.a[9]===s.a[0]))await append([id(s.a[1]),s.a[1],s.a[2],stamp(),s.a[4]||'',s.a[5]||'',s.a[6]||'Média','Pendente','Sugestão',s.a[0],stamp(),'','']);if(demo)s.a[9]=approve?'Aprovada':'Rejeitada';else await batch([{range:"'Sugestões'!J"+s.row,values:[[approve?'Aprovada':'Rejeitada']]}]);await load()}
+$('form').onsubmit=e=>{e.preventDefault();if(busy)return;setBusy(true);const save=$('saveTask');save.textContent='Salvando…';$('editorError').hidden=true;(async()=>{try{
+ const desc=$('description').value.trim(),cat=$('category').value,priority=$('priority').value,min=editorEstimate(),due=$('due').value+($('due').value&&$('clock').value?' '+$('clock').value:'');if(!desc)throw Error('Informe a descrição.');if($('clock').value&&!$('due').value)throw Error('Informe a data do prazo ou remova a hora.');
+ if(!demo)await load();let taskId;
+ if(editing){const t=tasks.find(x=>x.a[0]===editing.a[0]);if(!t)throw Error('Tarefa não encontrada.');taskId=t.a[0];if(demo)Object.assign(t.a,{2:desc,4:due,5:min,6:priority,10:stamp()});else await batch([{range:"'Pendências'!C"+t.row,values:[[desc]]},{range:"'Pendências'!E"+t.row+':G'+t.row,values:[[due,min,priority]]},{range:"'Pendências'!K"+t.row,values:[[stamp()]]}])}
+ else{taskId=id(cat);await append([taskId,cat,desc,stamp(),due,min,priority,'Pendente','Daily','',stamp(),'',''])}
+ await load();const saved=tasks.filter(t=>t.a[0]===taskId);if(saved.length!==1||saved[0].a[2]!==desc||saved[0].a[4]!==due&&String(saved[0].a[4]||'')!==due||String(saved[0].a[5]||'')!==String(min)||saved[0].a[6]!==priority)throw Error('Não foi possível confirmar o salvamento. Atualize os dados antes de repetir.');
+ $('editor').close();feedback('success','Tarefa salva e conferida.',true)
+ }catch(e){$('editorError').textContent=e.message||'Não foi possível salvar.';$('editorError').hidden=false;feedback('error','Não foi possível confirmar o salvamento.');}finally{save.textContent='Salvar tarefa';setBusy(false)}})()};
+async function decideMany(ids,approve){
+ const requested=[...new Set(ids)];if(!requested.length)return;
+ if(!demo)await load();
+ const pending=requested.map(id=>suggestions.find(s=>s.a[0]===id&&s.a[9]==='Aguardando aprovação'));
+ if(pending.some(s=>!s))throw Error('Uma ou mais sugestões já foram processadas. Revise a seleção atualizada.');
+ const linkedById=new Map(), related=[];
+ for(const s of pending){
+  const linked=tasks.filter(t=>t.a[9]===s.a[0]);if(linked.length>1)throw Error('Há mais de uma tarefa vinculada a '+s.a[0]+'. Revise no ChatGPT antes de aprovar.');
+  if(!approve&&linked.length)throw Error(s.a[0]+' já possui tarefa vinculada. Revise a situação antes de rejeitar.');
+  linkedById.set(s.a[0],linked[0]);
+  if(approve&&!linked.length){
+   const refs=String(s.a[8]||'').match(/\b[TV]\d{4,}\b/g)||[];
+   const similar=tasks.filter(t=>refs.includes(t.a[0])||normalized(t.a[2])===normalized(s.a[2])&&t.a[1]===s.a[1]);
+   if(similar.length)related.push(s.a[0]+': '+similar.map(t=>t.a[0]+' ('+t.a[7]+')').join(', '));
+  }
+ }
+ const within=new Map();if(approve)for(const s of pending){if(linkedById.get(s.a[0]))continue;const key=normalized(s.a[1])+'|'+normalized(s.a[2]);if(within.has(key))related.push(s.a[0]+' e '+within.get(key)+': descrições iguais');else within.set(key,s.a[0])}
+ if(related.length&&!window.confirm('Possível duplicidade:\n'+related.join('\n')+'\n\nAprovar como tarefas separadas?')){feedback('info','Nenhuma sugestão alterada.');return}
+ if(!approve&&!window.confirm('Rejeitar '+pending.length+' sugestão(ões)? Elas permanecerão registradas.')){feedback('info','Nenhuma sugestão alterada.');return}
+ if(approve&&pending.length>1&&!window.confirm('Aprovar '+pending.length+' sugestões selecionadas?')){feedback('info','Nenhuma sugestão alterada.');return}
+ const timestamp=stamp(),newRows=[],expected=new Map(),next={T:0,V:0};
+ for(const t of tasks){const m=String(t.a[0]).match(/^([TV])(\d+)$/);if(m)next[m[1]]=Math.max(next[m[1]],Number(m[2]))}
+ for(const s of pending){
+  if(!approve)continue;const linked=linkedById.get(s.a[0]);if(linked){expected.set(s.a[0],linked.a[0]);continue}
+  if(!['Trabalho','Vida'].includes(s.a[1])||!String(s.a[2]||'').trim())throw Error('Categoria ou descrição inválida em '+s.a[0]+'.');
+  const prefix=s.a[1]==='Trabalho'?'T':'V',newId=prefix+String(++next[prefix]).padStart(4,'0');expected.set(s.a[0],newId);
+  newRows.push([newId,s.a[1],s.a[2],timestamp,s.a[4]||'',s.a[5]||'',s.a[6]||'Média','Pendente','Sugestão',s.a[0],timestamp,'',''])
+ }
+ const decision=approve?'Aprovada':'Rejeitada';
+ if(demo){for(const row of newRows)await append(row);for(const s of pending)s.a[9]=decision}
+ else{
+  const m=await api('?fields=sheets(properties(sheetId,title))');const taskId=m.sheets?.find(s=>s.properties?.title==='Pendências')?.properties?.sheetId,suggestionId=m.sheets?.find(s=>s.properties?.title==='Sugestões')?.properties?.sheetId;
+  if(taskId==null||suggestionId==null)throw Error('Abas de tarefas ou sugestões não encontradas.');
+  const requests=[];if(newRows.length)requests.push({appendCells:{sheetId:taskId,rows:newRows.map(focusRowData),fields:'userEnteredValue'}});
+  for(const s of pending)requests.push({updateCells:{start:{sheetId:suggestionId,rowIndex:s.row-1,columnIndex:9},rows:[{values:[{userEnteredValue:{stringValue:decision}}]}],fields:'userEnteredValue'}});
+  await api(':batchUpdate',{requests});
+ }
+ await load();for(const id of requested){const s=suggestions.find(t=>t.a[0]===id);if(s?.a[9]!==decision)throw Error('Não consegui confirmar a decisão de '+id+'. Atualize os dados.');if(approve){const linked=tasks.filter(t=>t.a[9]===id);if(linked.length!==1||linked[0].a[0]!==expected.get(id))throw Error('Não consegui confirmar a tarefa vinculada a '+id+'. Revise a planilha antes de repetir.')}}
+ for(const id of requested)selectedSuggestions.delete(id);render();feedback('success',requested.length+' sugestão(ões) '+(approve?'aprovada(s)':'rejeitada(s)')+' e conferida(s).',true);
+}
 // A suspensão da tela não encerra a sessão. Tokens permanecem apenas em memória.
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!demo&&token){if(Date.now()>=expires){reset();note('Sessão expirada. Conecte novamente.')}else render();}});
 window.addEventListener('pageshow',()=>{if(!demo&&token&&Date.now()>=expires){reset();note('Sessão expirada. Conecte novamente.')}});
