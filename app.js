@@ -154,11 +154,25 @@ function updated(t){return dateValue(t.a[10])||dateValue(t.a[11])||dateValue(t.a
 function sortedHistory(list){return [...list].sort((a,b)=>(updated(b)?.ms??-Infinity)-(updated(a)?.ms??-Infinity)||String(b.a[0]).localeCompare(String(a.a[0])))}
 function card(title,detail){const a=node('article',null,'task-card'),d=node('div',null,'detail');d.append(node('strong',title),node('p',detail));a.append(d);return a}
 function metric(label,value,extra){const d=node('div',null,'day-stat');d.append(node('span',label),node('b',value));if(extra)d.append(node('small',extra));return d}
+// Daily progress counts today's deadlines and undated tasks completed today.
+function dailyProgress(list,day=today()){
+ let dueToday=0,doneDueToday=0,doneWithoutDue=0;
+ for(const t of list){
+  const a=t.a;if(a[7]==='Cancelada')continue;
+  const due=String(a[4]??'').trim(),completedToday=a[7]==='Concluída'&&dateValue(a[11])?.day===day;
+  if(deadline(due)?.day===day){dueToday++;if(completedToday)doneDueToday++;}
+  else if(!due&&completedToday)doneWithoutDue++;
+ }
+ return {done:doneDueToday+doneWithoutDue,total:dueToday+doneWithoutDue,dueToday,doneDueToday,doneWithoutDue};
+}
 function renderSummary(plan,open){
- const box=$('metrics'),planned=tasks.filter(t=>plan.ids.has(t.a[0])&&t.a[7]!=='Cancelada'),done=planned.filter(t=>t.a[7]==='Concluída').length,scope=open.filter(t=>isToday(t,plan)&&executable(t)),unknown=scope.filter(t=>estimate(t.a[5])===null).length,total=scope.reduce((n,t)=>n+(estimate(t.a[5])||0),0);
- const progress=node('div',null,'day-progress');progress.append(node('span',plan.blocks.length&&planned.length?'Tarefas planejadas':'Concluídas hoje','day-label'));
- if(planned.length){progress.append(node('strong',done+' de '+planned.length+' concluídas'));const bar=node('div',null,'day-track'),fill=node('div');fill.style.width=(done/planned.length*100)+'%';bar.append(fill);bar.setAttribute('role','progressbar');bar.setAttribute('aria-valuemin','0');bar.setAttribute('aria-valuemax',String(planned.length));bar.setAttribute('aria-valuenow',String(done));bar.setAttribute('aria-label','Tarefas planejadas concluídas');progress.append(bar)}
- else{progress.append(node('strong',String(tasks.filter(t=>t.a[7]==='Concluída'&&dateValue(t.a[11])?.day===today()).length)));progress.append(node('small',plan.blocks.length?'Nenhuma tarefa vinculada à agenda de hoje.':'Agenda de hoje ainda não publicada.'))}
+ const box=$('metrics'),{done,total:dayTotal,doneWithoutDue}=dailyProgress(tasks),scope=open.filter(t=>isToday(t,plan)&&executable(t)),unknown=scope.filter(t=>estimate(t.a[5])===null).length,total=scope.reduce((n,t)=>n+(estimate(t.a[5])||0),0);
+ const progress=node('div',null,'day-progress');progress.append(node('span','Progresso de hoje','day-label'));
+ if(dayTotal>0){
+  progress.append(node('strong',done+' de '+dayTotal+' concluídas'));
+  const bar=node('div',null,'day-track'),fill=node('div');fill.style.width=(done/dayTotal*100)+'%';bar.append(fill);bar.setAttribute('role','progressbar');bar.setAttribute('aria-valuemin','0');bar.setAttribute('aria-valuemax',String(dayTotal));bar.setAttribute('aria-valuenow',String(done));bar.setAttribute('aria-label','Progresso de hoje: prazos de hoje e tarefas sem prazo concluídas hoje');progress.append(bar);
+  progress.append(node('small','Prazos de hoje + sem prazo feitas hoje'+(doneWithoutDue?' ('+doneWithoutDue+' sem prazo)':'')));
+ }else{progress.append(node('strong','0 concluídas'),node('small','Nenhuma tarefa com prazo hoje ou sem prazo concluída hoje.'))}
  const stats=node('div',null,'day-stats'),focus=focusRows===null?'—':duration(focusRows.filter(t=>dateValue(t.a[1])?.day===today()).reduce((n,t)=>n+(estimate(t.a[8])||0),0),true);
  stats.append(metric('Estimativa das pendências de hoje',scope.length&&total===0&&unknown?'Não estimada':duration(total,true),unknown?unknown+' sem estimativa':'Não é tempo restante medido'),metric('Atrasadas',String(open.filter(overdue).length),'Em todo o checklist'),metric('Foco realizado',focus,focusRows===null?'Dados indisponíveis':'Sessões registradas hoje'));
  box.replaceChildren(progress,stats)
