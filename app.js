@@ -14,7 +14,7 @@ const dayFormatter=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'
 const today=()=>dayFormatter.format(new Date());
 const note=x=>$('notice').textContent=x;
 let undoRecord=null,undoTimer=null,feedbackTimer=null;
-const pendingOps=new Map();let syncTimer=null,flushing=false,syncUncertain=false,refreshing=false,lastSync=0,sessionVersion=0;const selectedSuggestions=new Set();const searches={tasks:'',history:'',triage:''};
+const pendingOps=new Map();let syncTimer=null,flushing=false,syncUncertain=false,refreshing=false,lastSync=0,sessionVersion=0,mutationVersion=0;const selectedSuggestions=new Set();const searches={tasks:'',history:'',triage:''};
 const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
 const btn=(text,fn,label)=>{const b=node('button',text);b.type='button';b.onclick=()=>run(fn,label);return b};
 function feedback(kind,text,auto=false){clearTimeout(feedbackTimer);const box=$('operationFeedback');box.hidden=!text;box.dataset.kind=kind;$('operationMessage').textContent=text;$('operationSpinner').hidden=kind!=='loading';$('operationDismiss').hidden=kind==='loading';if(auto&&text)feedbackTimer=setTimeout(()=>{if(!busy)box.hidden=true},5500)}
@@ -26,7 +26,7 @@ function syncUI(){
  $('undoComplete').disabled=busy||syncUncertain;
 }
 function setBusy(value){
- busy=value;document.body.classList.toggle('operation-busy',value);$('view').setAttribute('aria-busy',String(value));
+ if(value&&!busy)mutationVersion++;busy=value;document.body.classList.toggle('operation-busy',value);$('view').setAttribute('aria-busy',String(value));
  for(const id of ['connect','chooseSheet','demo','saveAddress','saveTask','close'])$(id).disabled=value;
  for(const b of document.querySelectorAll('#view button,#view input[type="checkbox"]')){
   const completion=b.classList.contains('task-check');
@@ -277,13 +277,14 @@ function completeWithUndo(t){
  const x=taskFor(t.a[0]);if(!x||!active(x))return;
  const before=stateOf(x.a),time=stamp(),after=['Concluída',time,time];
  const op={id:x.a[0],title:x.a[2],row:x.row,before,after,scope:scopeNow(),phase:'queued',undoRequested:false,undo:false};
- pendingOps.set(op.id,op);applyState(x,after);offerUndo({id:op.id,title:op.title,prior:before,after:time,scope:op.scope});repaintOptimistic();scheduleFlush();
+ mutationVersion++;pendingOps.set(op.id,op);applyState(x,after);offerUndo({id:op.id,title:op.title,prior:before,after:time,scope:op.scope});repaintOptimistic();scheduleFlush();
 }
 async function undoCompletion(){
  const u=undoRecord;if(!u)throw Error('O prazo para desfazer terminou. Use Reabrir no histórico.');
  if(!sameSession(u.scope)){clearUndo();throw Error('A sessão mudou. Use o histórico.')}
  const x=taskFor(u.id),op=pendingOps.get(u.id);
  if(!x||x.a[7]!=='Concluída'||String(x.a[10]||'')!==u.after){clearUndo();throw Error('A tarefa foi alterada. Atualize os dados.')}
+ mutationVersion++;
  if(op){
   if(op.phase==='queued'){pendingOps.delete(op.id);applyState(x,op.before);clearUndo();repaintOptimistic();feedback('success','Conclusão desfeita antes da gravação.',true);return}
   op.undoRequested=true;op.undoAfter=[u.prior[0],stamp(),u.prior[2]];applyState(x,op.undoAfter);clearUndo();repaintOptimistic();return;
@@ -351,7 +352,7 @@ async function flushQueue(){
    if(syncUncertain){for(const op of [...pendingOps.values()]){failOp(op,null,true);failures.push(op.id)}changed=true}
    if(changed)repaintOptimistic();else{updateUndoLabel();setBusy(busy)}
    if(failures.length)feedback('error','Não confirmei a atualização de '+failures.join(', ')+'. '+(syncUncertain?'Atualize os dados antes de continuar.':'As tarefas foram reconciliadas com a planilha.'));
-   else if(successes&&!pendingOps.size){lastSync=Date.now();feedback('success','Alterações sincronizadas.',true)}
+   else if(successes&&!pendingOps.size){feedback('success','Alterações sincronizadas.',true)}
    if(pendingOps.size)scheduleFlush()
   }
  }
@@ -359,9 +360,9 @@ async function flushQueue(){
 async function backgroundRefresh(force=false){
  if(demo||!token||busy||pendingOps.size||flushing||refreshing||syncUncertain||$('editor').open||$('focusDialog').open||document.visibilityState!=='visible')return;
  if(Date.now()>=expires||!force&&Date.now()-lastSync<60000)return;
- refreshing=true;const s=scopeNow();
- try{const fresh=await snapshot((p,b)=>scopedApi(s,p,b));if(!sameSession(s)||busy||pendingOps.size||flushing||$('editor').open||$('focusDialog').open)return;if(adoptSnapshot(fresh))render()}
- catch(e){if(sameSession(s)&&!busy&&!pendingOps.size){syncUncertain=true;feedback('error','Não foi possível atualizar os dados. Use Atualizar dados no menu.');setBusy(busy)}}
+ refreshing=true;const s=scopeNow(),revision=mutationVersion;
+ try{const fresh=await snapshot((p,b)=>scopedApi(s,p,b));if(!sameSession(s)||revision!==mutationVersion||busy||pendingOps.size||flushing||$('editor').open||$('focusDialog').open)return;if(adoptSnapshot(fresh))render()}
+ catch(e){if(sameSession(s)&&revision===mutationVersion&&!busy&&!pendingOps.size){feedback('info','Não consegui atualizar em segundo plano. Seus dados locais foram mantidos.');}}
  finally{refreshing=false}
 }
 function setEstimate(n){const value=estimate(n);$('estimateHours').value=value===null?'':String(Math.floor(value/60));$('estimateMinutes').value=value===null?'':String(value%60);syncPresets()}
