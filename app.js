@@ -1,4 +1,5 @@
 import {PICKER_KEY,CLIENT_ID,PROJECT_NUMBER} from './config.js';
+import {initFocus} from './focus.js?v=1.4.0';
 const $=id=>document.getElementById(id);
 const scope='https://www.googleapis.com/auth/drive.file';
 let token='',expires=0,file='',demo=false,tab='today',tasks=[],suggestions=[],agenda=[],editing=null,busy=false;
@@ -26,7 +27,7 @@ async function connect(usePicker=false){try{if(!token||Date.now()>=expires)await
 $('connect').onclick=()=>run(()=>connect(false));
 $('chooseSheet').onclick=()=>run(()=>connect(true));
 $('demo').onclick=()=>run(()=>{demo=true;tasks=[{row:2,a:['T0001','Trabalho','Exemplo: revisar documento',today(),'','30','Alta','Pendente']},{row:3,a:['V0001','Vida','Exemplo: organizar compras',today(),'','20','Média','Pendente']}];suggestions=[{row:2,a:['S0001','Vida','Exemplo: confirmar compromisso',today(),'','10','Média','Demo','','Aguardando aprovação']}];agenda=[];show();note('Demonstração: dados fictícios.')});
-$('logout').onclick=()=>{const t=token;reset();if(t)google.accounts.oauth2.revoke(t,()=>{});note('Sessão encerrada.')};
+$('logout').onclick=()=>{if(focusMode.hasUnsaved()){note('Encerre e salve a sessão de foco antes de sair.');return;}const t=token;reset();if(t)google.accounts.oauth2.revoke(t,()=>{});note('Sessão encerrada.')};
 $('refresh').onclick=()=>run(load);$('compact').onclick=()=>document.body.classList.toggle('compact');
 $('nav').onclick=e=>{if(e.target.dataset.tab){tab=e.target.dataset.tab;render()}};
 const active=t=>!['Concluída','Cancelada'].includes(t.a[7]);
@@ -52,4 +53,64 @@ async function decide(t,approve){if(!demo)await load();const s=suggestions.find(
 // A suspensão da tela não encerra a sessão. Tokens permanecem apenas em memória.
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!demo&&token){if(Date.now()>=expires){reset();note('Sessão expirada. Conecte novamente.')}else render();}});
 window.addEventListener('pageshow',()=>{if(!demo&&token&&Date.now()>=expires){reset();note('Sessão expirada. Conecte novamente.')}});
+
+/* Focus persistence — all writes target the currently authorized private spreadsheet. */
+async function focusAccess(s){
+  if(s.demo)return;
+  if(!s.file||(file&&file!==s.file))throw Error('A planilha da sessão não corresponde à conexão atual.');
+  const reconnect=!token||Date.now()>=expires||!file;
+  if(!token||Date.now()>=expires)await auth();
+  file=s.file;demo=false;
+  const m=await api('?fields=properties(title),sheets(properties(sheetId,title))');
+  if(m.properties?.title!=='Gestor Pessoal — Trabalho e Vida')throw Error('Planilha incompatível.');
+  if(reconnect){await load();show();}
+  return m;
+}
+const focusTables=[
+  {name:'Sessões de foco',last:'P',header:['ID sessão','Data','ID pendência','Atividade','Resultado esperado','Início','Fim','Planejado (min)','Foco efetivo (min)','Pausa (min)','Interrupções','Resultado','Ponto de retomada','Preparação','Encerramento','Origem']},
+  {name:'Estacionamento',last:'G',header:['ID pensamento','ID sessão','Registrado em','Pensamento','Status','Referência','Origem']}
+];
+async function focusRead(){
+  const q=focusTables.map(t=>'ranges='+encodeURIComponent("'"+t.name+"'!A1:"+t.last)).join('&');
+  const d=await api('/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&'+q);
+  const v=d.valueRanges||[];
+  if(v.length!==2||focusTables.some((t,i)=>JSON.stringify(v[i].values?.[0])!==JSON.stringify(t.header)))throw Error('Estrutura das abas de foco incompatível.');
+  return v.map(r=>r.values.slice(1));
+}
+function equalFocusRow(actual,wanted,thought=false){
+  return wanted.every((v,i)=>thought&&(i===4||i===5)?true:String(actual[i]??'')===String(v??''));
+}
+function focusRowData(row){return {values:row.map(v=>v===''?{}:{userEnteredValue:typeof v==='number'?{numberValue:v}:{stringValue:String(v)}})};}
+async function focusSave(s,row,thoughts){
+  if(s.demo)return;
+  const m=await focusAccess(s);
+  const data=await focusRead(), expected=[[row],thoughts], requests=[];
+  for(let i=0;i<2;i++){
+    const sheet=m.sheets?.find(sh=>sh.properties?.title===focusTables[i].name)?.properties;
+    if(!sheet)throw Error('Aba de foco não encontrada.');
+    const missing=[];
+    for(const r of expected[i]){
+      const found=data[i].filter(x=>x[0]===r[0]);
+      if(found.length>1||found.length===1&&!equalFocusRow(found[0],r,i===1))throw Error('Conflito no registro '+r[0]+'. Não vou duplicar.');
+      if(!found.length)missing.push(r);
+    }
+    if(missing.length)requests.push({appendCells:{sheetId:sheet.sheetId,rows:missing.map(focusRowData),fields:'userEnteredValue'}});
+  }
+  if(requests.length)await api(':batchUpdate',{requests});
+  const check=await focusRead();
+  if(expected.some((list,i)=>list.some(r=>{const hits=check[i].filter(x=>x[0]===r[0]);return hits.length!==1||!equalFocusRow(hits[0],r,i===1)})))throw Error('Não foi possível verificar todos os registros de foco.');
+}
+async function focusComplete(s){
+  if(!s.taskId)throw Error('Nenhuma pendência associada.');
+  if(!s.demo)await focusAccess(s);
+  if(!s.demo)await load();
+  const x=tasks.find(t=>t.a[0]===s.taskId);
+  if(!x)throw Error('Pendência não encontrada.');
+  if(x.a[7]==='Cancelada')throw Error('A pendência foi cancelada. Consulte o checklist.');
+  if(x.a[7]!=='Concluída')await status(x,'Concluída');
+  const check=tasks.find(t=>t.a[0]===s.taskId);
+  if(check?.a[7]!=='Concluída')throw Error('Não foi possível verificar a conclusão.');
+}
+const focusMode=initFocus({context:()=>({file,demo,tasks,agenda}),save:focusSave,complete:focusComplete});
+
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
