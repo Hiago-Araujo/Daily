@@ -137,3 +137,49 @@ dialog{border:0;border-radius:18px;padding:24px;width:min(calc(100vw - 24px),510
 
 /* Shared form reset: checkboxes keep their natural touch-control size. */
 #focusDialog .focus-check input{min-height:0} .task-check:focus-visible,.task-check:hover{border-color:var(--green)} .task-check:hover::after,.task-check:focus-visible::after{content:'✓'}
+
+
+/* CapiDaily 2.1 — feedback, search, filter state, batch review */
+.operation-feedback{position:sticky;top:72px;z-index:18;display:flex;align-items:center;gap:10px;padding:12px 14px;margin:0 0 12px;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 3px 12px #172b4009;font-size:13px;color:var(--ink)}
+.operation-feedback[data-kind=loading]{background:#eef4f1;border-color:#bfd5cb}
+.operation-feedback[data-kind=success]{background:#e8f3ed;border-color:#b8d6c7;color:#175641}
+.operation-feedback[data-kind=error]{background:#fff3ee;border-color:#e7b9aa;color:var(--danger)}
+#operationMessage{flex:1;min-width:0;overflow-wrap:anywhere}
+#operationDismiss,.text-action{background:transparent;color:var(--muted);padding:6px 10px;border:0;min-height:36px;font-size:13px}
+#operationDismiss{font-size:20px;line-height:1;width:36px;flex:none}
+.operation-spinner{width:17px;height:17px;flex:none;border:2px solid #b4ccc1;border-top-color:var(--green);border-radius:50%;animation:operation-spin .8s linear infinite}
+@keyframes operation-spin{to{transform:rotate(360deg)}}
+.operation-busy #view{cursor:progress}
+.search-panel{margin:0 0 12px}
+.search-input-wrap{display:flex;align-items:center;gap:9px;background:white;border:1px solid #b9cacd;border-radius:11px;padding:0 9px 0 13px;color:var(--muted)}
+.search-input-wrap:focus-within{outline:2px solid #16846b;outline-offset:2px}
+.search-input-wrap svg{flex:none}
+#taskSearch{margin:0;padding:11px 0;border:0;outline:none;flex:1;min-width:0;min-height:46px;background:transparent}
+#taskSearch::-webkit-search-cancel-button{-webkit-appearance:none}
+#clearSearch{width:36px;min-height:36px;border:0;padding:0;background:transparent;color:var(--muted);font-size:22px;line-height:1}
+.filter-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px}
+.active-filters{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}
+.filter-remove{min-height:34px;padding:6px 9px;border:1px solid #bfd5cb;background:#edf5f1;color:#285a49;font-size:12px;border-radius:8px;overflow-wrap:anywhere}
+#clearAllFilters{flex:none;color:var(--green);font-size:12px;white-space:nowrap}
+#resultCount{margin:8px 0;font-size:12px}
+.empty button{margin-top:12px;background:transparent;color:var(--green);border:1px solid #b6cfc1;font-size:13px}
+.undo-bar{position:fixed;bottom:calc(74px + env(safe-area-inset-bottom));right:max(16px,calc((100vw - 960px)/2));left:auto;max-width:min(480px,calc(100vw - 32px));z-index:21;display:flex;align-items:center;gap:8px;padding:12px 14px;background:#172b40;color:white;border-radius:13px;box-shadow:0 8px 24px #172b4033;font-size:13px}
+#undoMessage{min-width:0;flex:1;overflow-wrap:anywhere}#undoComplete{background:#d7eee3;color:#165b48;min-height:40px;font-size:13px;flex:none;padding:9px 12px}#undoDismiss{background:transparent;min-height:36px;width:32px;padding:0;font-size:20px;flex:none}
+.triage-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;padding:12px;background:#fff;border:1px solid var(--line);border-radius:12px;margin:14px 0}
+.triage-select-all{display:flex;align-items:center;gap:9px;min-height:44px;color:var(--ink);font-size:13px;font-weight:650;cursor:pointer}
+.triage-select-all input,.triage-checkbox input{width:22px;height:22px;min-height:0;accent-color:var(--green);padding:0;margin:0;flex:none;cursor:pointer}
+.triage-selection-count{color:var(--muted);font-size:12px}
+.triage-batch-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-left:auto}
+.triage-batch-actions button{font-size:12px;min-height:42px}
+.triage-card{align-items:flex-start;gap:12px}
+.triage-card:has(.triage-checkbox input:checked){border-color:#8ab9a4;background:#fafffc}
+.triage-checkbox{display:flex;align-items:center;justify-content:center;width:36px;height:44px;flex:none;margin:0}
+.triage-content{flex:1;min-width:0}
+.triage-context{display:grid;grid-template-columns:80px minmax(0,1fr);gap:6px 12px;margin:14px 0 10px;font-size:12px;line-height:1.4}
+.triage-context dt{color:var(--muted);font-weight:600}
+.triage-context dd{margin:0;overflow-wrap:anywhere;color:var(--ink)}
+.triage-warning{margin:10px 0 0;background:#fff4df;border-left:3px solid #c58542;padding:9px 10px;border-radius:6px;color:#80511e;font-size:12px;line-height:1.45}
+.triage-card-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.triage-card-actions button{font-size:13px;min-height:44px;padding:8px 16px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@media(max-width:600px){.operation-feedback{top:60px}.undo-bar{left:12px;right:12px;max-width:none;bottom:calc(68px + env(safe-area-inset-bottom));padding:10px}.triage-toolbar{gap:6px 10px}.triage-batch-actions{margin-left:0;width:100%}.triage-batch-actions button:not(.text-action){flex:1;padding:8px 9px}.triage-context{grid-template-columns:70px minmax(0,1fr);gap:5px 8px}.triage-card{gap:8px}.triage-checkbox{width:28px}.filter-remove{min-height:40px}}
+@media(prefers-reduced-motion:reduce){.operation-spinner{animation:none}}
