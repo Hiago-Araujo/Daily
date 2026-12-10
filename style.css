@@ -134,3 +134,6 @@ dialog{border:0;border-radius:18px;padding:24px;width:min(calc(100vw - 24px),510
 }
 @media(max-height:540px){#focusDialog[data-stage=running] .focus-clock-wrap{width:min(100%,210px)}#focusDialog[data-stage=running] .focus-capy{width:54px;height:54px}}
 @media(prefers-reduced-motion:reduce){#focusPrepProgress{transition:none}}
+
+/* Shared form reset: checkboxes keep their natural touch-control size. */
+#focusDialog .focus-check input{min-height:0} .task-check:focus-visible,.task-check:hover{border-color:var(--green)} .task-check:hover::after,.task-check:focus-visible::after{content:'✓'}
