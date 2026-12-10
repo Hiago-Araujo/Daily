@@ -1,5 +1,5 @@
 import {PICKER_KEY,CLIENT_ID,PROJECT_NUMBER} from './config.js';
-import {initFocus} from './focus.js?v=1.4.0';
+import {initFocus} from './focus.js?v=1.4.1';
 const $=id=>document.getElementById(id);
 const scope='https://www.googleapis.com/auth/drive.file';
 let token='',expires=0,file='',demo=false,tab='today',tasks=[],suggestions=[],agenda=[],editing=null,busy=false;
