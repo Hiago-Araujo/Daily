@@ -10,33 +10,65 @@ function parseAddress(value){const v=value.trim();const m=v.match(/^https:\/\/do
 $('sheetAddress').value=savedAddress();
 $('saveAddress').onclick=()=>run(()=>{const id=parseAddress($('sheetAddress').value);if(!id)throw Error('Informe um link ou ID de planilha válido.');saveAddress(id);note('Endereço salvo neste aparelho. Clique em Conectar com Google.');});
 const stamp=()=>new Date().toISOString();
-const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}).format(new Date());
+const dayFormatter=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}),timeFormatter=new Intl.DateTimeFormat('en-GB',{timeZone:'America/Sao_Paulo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}),headerFormatter=new Intl.DateTimeFormat('pt-BR',{dateStyle:'full',timeZone:'America/Sao_Paulo'});
+const today=()=>dayFormatter.format(new Date());
 const note=x=>$('notice').textContent=x;
-let undoRecord=null,undoTimer=null,feedbackTimer=null;const selectedSuggestions=new Set();const searches={tasks:'',history:'',triage:''};
+let undoRecord=null,undoTimer=null,feedbackTimer=null;
+const pendingOps=new Map();let syncTimer=null,flushing=false,syncUncertain=false,refreshing=false,lastSync=0,sessionVersion=0;const selectedSuggestions=new Set();const searches={tasks:'',history:'',triage:''};
 const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
 const btn=(text,fn,label)=>{const b=node('button',text);b.type='button';b.onclick=()=>run(fn,label);return b};
 function feedback(kind,text,auto=false){clearTimeout(feedbackTimer);const box=$('operationFeedback');box.hidden=!text;box.dataset.kind=kind;$('operationMessage').textContent=text;$('operationSpinner').hidden=kind!=='loading';$('operationDismiss').hidden=kind==='loading';if(auto&&text)feedbackTimer=setTimeout(()=>{if(!busy)box.hidden=true},5500)}
-function setBusy(value){busy=value;document.body.classList.toggle('operation-busy',value);$('view').setAttribute('aria-busy',String(value));for(const id of ['add','refresh','logout','connect','chooseSheet','demo','saveAddress','saveTask','close','undoComplete','focusOpen'])$(id).disabled=value;for(const b of document.querySelectorAll('#view button,#view input[type="checkbox"]'))b.disabled=value||b.dataset.disabled==='true'}
-async function run(fn,label='Processando…',success=''){if(busy)return;setBusy(true);try{note('');feedback('loading',label);const result=await fn();if(success)feedback('success',success,true);else if($('operationFeedback').dataset.kind==='loading')feedback('info','');return result}catch(e){feedback('error',e.message||'Não foi possível concluir.');}finally{setBusy(false)}}
+function syncUI(){
+ const count=pendingOps.size,el=$('syncState');el.hidden=!count&&!syncUncertain;el.dataset.kind=syncUncertain?'error':'pending';
+ el.textContent=syncUncertain?'Revisar sincronização':count?'Sincronizando '+count+'…':'';
+ for(const id of ['add','logout','focusOpen'])$(id).disabled=busy||count>0||syncUncertain;
+ $('refresh').disabled=busy||count>0;
+ $('undoComplete').disabled=busy||syncUncertain;
+}
+function setBusy(value){
+ busy=value;document.body.classList.toggle('operation-busy',value);$('view').setAttribute('aria-busy',String(value));
+ for(const id of ['connect','chooseSheet','demo','saveAddress','saveTask','close'])$(id).disabled=value;
+ for(const b of document.querySelectorAll('#view button,#view input[type="checkbox"]')){
+  const completion=b.classList.contains('task-check');
+  b.disabled=value||b.dataset.disabled==='true'||(syncUncertain||pendingOps.size>0)&&!completion||completion&&(syncUncertain||pendingOps.has(b.dataset.taskId));
+ }
+ syncUI()
+}
+async function run(fn,label='Processando…',success=''){
+ if(busy)return;
+ if(pendingOps.size){feedback('info','Aguarde a sincronização das conclusões para realizar esta ação.');return}
+ if(syncUncertain&&fn!==load){feedback('error','Atualize os dados antes de realizar novas alterações.');return}
+ setBusy(true);try{note('');feedback('loading',label);const result=await fn();if(success)feedback('success',success,true);else if($('operationFeedback').dataset.kind==='loading')feedback('info','');return result}catch(e){feedback('error',e.message||'Não foi possível concluir.');}finally{setBusy(false)}
+}
 $('operationDismiss').onclick=()=>feedback('info','');
 function clearUndo(){clearTimeout(undoTimer);undoRecord=null;$('undoBar').hidden=true}
-function offerUndo(record){clearUndo();undoRecord=record;$('undoMessage').textContent='Tarefa concluída: '+record.title;$('undoBar').hidden=false;undoTimer=setTimeout(clearUndo,30000)}
+function offerUndo(record){clearUndo();undoRecord=record;updateUndoLabel();$('undoBar').hidden=false;undoTimer=setTimeout(clearUndo,30000)}
+function updateUndoLabel(){if(undoRecord)$('undoMessage').textContent=(pendingOps.has(undoRecord.id)?'Conclusão pendente de sincronização: ':'Tarefa concluída: ')+undoRecord.title}
 $('undoDismiss').onclick=clearUndo;
-$('undoComplete').onclick=()=>run(undoCompletion,'Restaurando tarefa…');
+$('undoComplete').onclick=()=>{if(!busy&&!syncUncertain)undoCompletion().catch(e=>feedback('error',e.message||'Não foi possível desfazer.'))};
 
-function reset(){clearUndo();selectedSuggestions.clear();for(const k of Object.keys(searches))searches[k]='';$('taskSearch').value='';token='';expires=0;file='';demo=false;tasks=[];suggestions=[];agenda=[];focusRows=null;editing=null;tab='tasks';taskView='list';taskFilter='today';$('appMenu').open=false;for(const k of ['deadlineFilter','categoryFilter','durationFilter'])$(k).value='all';$('description').value='';$('view').replaceChildren();$('metrics').replaceChildren();$('editor').close();$('dashboard').hidden=true;$('tools').hidden=true;$('login').hidden=false}
+function reset(){sessionVersion++;clearTimeout(syncTimer);syncTimer=null;pendingOps.clear();syncUncertain=false;lastSync=0;clearUndo();syncUI();selectedSuggestions.clear();for(const k of Object.keys(searches))searches[k]='';$('taskSearch').value='';token='';expires=0;file='';demo=false;tasks=[];suggestions=[];agenda=[];focusRows=null;editing=null;tab='tasks';taskView='list';taskFilter='today';$('appMenu').open=false;for(const k of ['deadlineFilter','categoryFilter','durationFilter'])$(k).value='all';$('description').value='';$('view').replaceChildren();$('metrics').replaceChildren();$('editor').close();$('dashboard').hidden=true;$('tools').hidden=true;$('login').hidden=false}
 function auth(){return new Promise((ok,fail)=>{if(!window.google?.accounts?.oauth2)return fail(Error('Google Identity indisponível.'));google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope,callback:r=>{if(r.error)return fail(Error(r.error));token=r.access_token;expires=Date.now()+Number(r.expires_in||3600)*1000;ok()},error_callback:()=>fail(Error('Autorização cancelada ou bloqueada.'))}).requestAccessToken({prompt:''})})}
 function pick(){return new Promise((ok,fail)=>{if(!window.gapi)return fail(Error('Picker indisponível.'));gapi.load('picker',{callback:()=>{try{new google.picker.PickerBuilder().addView(new google.picker.DocsView(google.picker.ViewId.SPREADSHEETS)).setDeveloperKey(PICKER_KEY).setOAuthToken(token).setAppId(PROJECT_NUMBER).setOrigin(location.origin).setCallback(d=>{if(d.action===google.picker.Action.PICKED)ok(d.docs[0].id);if(d.action===google.picker.Action.CANCEL)fail(Error('Seleção cancelada.'))}).build().setVisible(true)}catch(e){fail(e)}},onerror:()=>fail(Error('Picker indisponível.')),timeout:15000,ontimeout:()=>fail(Error('Tempo limite do Picker.'))})})}
 async function api(path,body,method='POST'){if(!token||Date.now()>=expires){reset();throw Error('Sessão expirada. Conecte novamente.')}const res=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(file)+path,{method:body===undefined?'GET':method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});if(res.status===401){reset();throw Error('Sessão expirada.')}if(!res.ok){const err=Error('Sheets: '+res.status+' '+((await res.json().catch(()=>({}))).error?.message||''));err.status=res.status;throw err;}return res.json()}
 const ranges=["'Pendências'!A1:M","'Sugestões'!A1:J","'Agenda diária'!A1:J"];
 const rows=v=>(v||[]).slice(1).map((a,i)=>({a,row:i+2})).filter(x=>x.a[0]);
-async function load(){if(!demo){const d=await api('/values:batchGet?'+ranges.map(r=>'ranges='+encodeURIComponent(r)).join('&'));const v=d.valueRanges||[];if(v.length!==3||v[0].values?.[0]?.[0]!=='ID'||v[1].values?.[0]?.[0]!=='ID'||v[2].values?.[0]?.[0]!=='Data')throw Error('Estrutura da planilha incompatível.');[tasks,suggestions,agenda]=v.map(x=>rows(x.values));focusRows=null;try{const f=await api('/values/'+encodeURIComponent("'Sessões de foco'!A1:P"));if(f.values?.[0]?.[0]==='ID sessão'&&f.values[0][8]==='Foco efetivo (min)')focusRows=rows(f.values);}catch(e){if(!token)throw e;}}render()}
+async function snapshot(request=api){
+ const get=rs=>request('/values:batchGet?'+rs.map(r=>'ranges='+encodeURIComponent(r)).join('&'));
+ let d,withFocus=true;try{d=await get([...ranges,"'Sessões de foco'!A1:P"])}catch(e){if(e.status!==400&&e.status!==404)throw e;withFocus=false;d=await get(ranges)}
+ const v=d.valueRanges||[];if(v.length!==(withFocus?4:3)||v[0].values?.[0]?.[0]!=='ID'||v[1].values?.[0]?.[0]!=='ID'||v[2].values?.[0]?.[0]!=='Data')throw Error('Estrutura da planilha incompatível.');
+ const [t,s,a]=v.slice(0,3).map(x=>rows(x.values)),f=withFocus&&v[3].values?.[0]?.[0]==='ID sessão'&&v[3].values[0][8]==='Foco efetivo (min)'?rows(v[3].values):null;
+ return {tasks:t,suggestions:s,agenda:a,focusRows:f};
+}
+function adoptSnapshot(s){const changed=JSON.stringify([tasks,suggestions,agenda,focusRows])!==JSON.stringify([s.tasks,s.suggestions,s.agenda,s.focusRows]);({tasks,suggestions,agenda,focusRows}=s);lastSync=Date.now();return changed}
+async function load(){if(!demo){if(pendingOps.size)throw Error('Sincronização em andamento.');adoptSnapshot(await snapshot());syncUncertain=false;}render()}
+
 function show(){$('login').hidden=true;$('dashboard').hidden=false;$('tools').hidden=false;render()}
 async function connect(usePicker=false){try{if(!token||Date.now()>=expires)await auth();const address=parseAddress($('sheetAddress').value)||savedAddress();if(usePicker||!address){if(!usePicker){$('connectionSettings').open=true;throw Error('Informe o endereço da planilha ou autorize pelo Picker.');}if(PICKER_KEY==='COLE_A_CHAVE_AQUI')throw Error('Chave Picker não configurada.');file=await pick();}else file=address;const m=await api('?fields=properties(title)');if(m.properties.title!=='Gestor Pessoal — Trabalho e Vida')throw Error('Selecione somente a planilha do Daily.');await load();saveAddress(file);show();}catch(e){reset();if(e.status===403||e.status===404){$('connectionSettings').open=true;throw Error('A planilha não está acessível para esta conta/aplicação. Autorize pelo Picker em uma rede permitida ou consulte a TI.');}throw e;}}
 $('connect').onclick=()=>run(()=>connect(false),'Conectando ao Google…','Conexão realizada.')
 $('chooseSheet').onclick=()=>run(()=>connect(true),'Autorizando planilha…','Planilha conectada.')
 $('demo').onclick=()=>run(()=>{demo=true;tasks=[{row:2,a:['T0001','Trabalho','Exemplo: revisar documento',today(),'','30','Alta','Pendente']},{row:3,a:['V0001','Vida','Exemplo: organizar compras',today(),'','20','Média','Pendente']}];suggestions=[{row:2,a:['S0001','Vida','Exemplo: confirmar compromisso',today(),'','10','Média','Demo','','Aguardando aprovação']}];const version=stamp();agenda=[{a:[today(),'09:00','09:30','Exemplo: revisar documento','T0001','Trabalho','Tarefa','Exemplo de planejamento',version,'Demo']},{a:[today(),'09:30','09:50','Exemplo: organizar compras','V0001','Vida','Tarefa','Exemplo de planejamento',version,'Demo']}];focusRows=[];show();note('Demonstração: dados fictícios.')});
-$('logout').onclick=()=>{if(focusMode.hasUnsaved()){note('Encerre e salve a sessão de foco antes de sair.');return;}const t=token;reset();if(t)google.accounts.oauth2.revoke(t,()=>{});note('Sessão encerrada.')};
+$('logout').onclick=()=>{if(pendingOps.size){feedback('info','Aguarde a sincronização antes de sair.');return;}if(focusMode.hasUnsaved()){note('Encerre e salve a sessão de foco antes de sair.');return;}const t=token;reset();if(t)google.accounts.oauth2.revoke(t,()=>{});note('Sessão encerrada.')};
 // Navigation and date/duration presentation.
 $('refresh').onclick=()=>{$('appMenu').open=false;run(load,'Atualizando dados…','Dados atualizados.')};
 $('compact').onclick=()=>{const compact=document.body.classList.toggle('compact');$('compact').setAttribute('aria-pressed',String(compact));$('appMenu').open=false;};
@@ -69,9 +101,11 @@ function countResults(n,total){$('resultCount').textContent=n+' de '+total+' '+(
 const active=t=>!['Concluída','Cancelada'].includes(t.a[7]);
 const executable=t=>active(t)&&t.a[7]!=='Aguardando terceiro';
 const zone='America/Sao_Paulo';
-function localDate(ms){return new Intl.DateTimeFormat('sv-SE',{timeZone:zone}).format(new Date(ms))}
-function localTime(ms){return new Intl.DateTimeFormat('en-GB',{timeZone:zone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(ms))}
-function dateValue(value){
+function localDate(ms){return dayFormatter.format(new Date(ms))}
+function localTime(ms){return timeFormatter.format(new Date(ms))}
+const dateCache=new Map();
+function dateValue(value){const key=String(value??'');if(dateCache.has(key))return dateCache.get(key);const parsed=parseDateValue(value);if(dateCache.size>=3000)dateCache.clear();dateCache.set(key,parsed);return parsed}
+function parseDateValue(value){
  const v=String(value??'').trim();if(!v)return null;
  let m=v.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/i);
  let y,mo,d,h,min,sec,z;
@@ -131,7 +165,7 @@ function renderSummary(plan,open){
 function taskCard(t,history=false){
  const a=t.a,c=node('article',null,'task-card'+(overdue(t)?' late':'')+(history?' history-card':'')),d=node('div',null,'task-content');
  if(!history){
-  const check=node('button','','task-check');check.type='button';check.setAttribute('aria-label','Concluir '+a[2]);check.onclick=()=>run(()=>completeWithUndo(t),'Concluindo tarefa…');c.append(check);
+  const check=node('button','','task-check');check.type='button';check.dataset.taskId=a[0];check.setAttribute('aria-label','Concluir '+a[2]);check.onclick=()=>completeWithUndo(t);c.append(check);
  }else c.append(node('span',a[7]==='Concluída'?'✓':'×','history-icon '+(a[7]==='Concluída'?'completed':'cancelled')));
  const title=node('strong',a[2],'task-title');d.append(title);
  const meta=node('div',null,'task-meta');meta.append(node('span',a[0]+' · '+a[1]),node('span',duration(a[5])));
@@ -162,7 +196,7 @@ function showAgenda(v,plan,open){
 function render(){
  try{
  const open=tasks.filter(active),pending=suggestions.filter(t=>t.a[9]==='Aguardando aprovação'),plan=planToday();
- $('date').textContent=new Intl.DateTimeFormat('pt-BR',{dateStyle:'full',timeZone:zone}).format(new Date())+(demo?' · Demonstração':'');
+ $('date').textContent=headerFormatter.format(new Date())+(demo?' · Demonstração':'');
  $('triageCount').hidden=!pending.length;$('triageCount').textContent=String(pending.length);
  $('dailySummary').hidden=tab!=='tasks';$('taskControls').hidden=tab!=='tasks';$('taskFilters').hidden=tab!=='tasks'||taskView==='agenda';
  document.querySelectorAll('[data-tab]').forEach(b=>{const selected=b.dataset.tab===tab;b.classList.toggle('active',selected);if(selected)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
@@ -176,7 +210,7 @@ function render(){
   const visible=open.filter(t=>filtered(t,plan)&&matchesSearch(t,searches.tasks)).sort(sortTasks);countResults(visible.length,open.length);
   for(const cat of ['Trabalho','Vida'])groupTasks(v,cat,visible.filter(t=>t.a[1]===cat&&executable(t)));
   groupTasks(v,'Aguardando terceiros',visible.filter(t=>!executable(t)));
-  if(!visible.length){const empty=node('div',null,'empty');empty.append(node('p',searches.tasks?'Nenhuma atividade encontrada com esta pesquisa e filtros.':taskFilter==='today'?'Nenhuma pendência para hoje neste filtro. Consulte Todas para ver o restante.':'Nenhuma pendência neste filtro.'),btn('Limpar pesquisa e filtros',()=>clearAllFilters()));v.append(empty)}
+  if(!visible.length){const empty=node('div',null,'empty');empty.append(node('p',searches.tasks?'Nenhuma atividade encontrada com esta pesquisa e filtros.':taskFilter==='today'?'Nenhuma pendência para hoje neste filtro. Consulte Todas para ver o restante.':'Nenhuma pendência neste filtro.'),(()=>{const b=node('button','Limpar pesquisa e filtros');b.type='button';b.onclick=clearAllFilters;return b})());v.append(empty)}
  }else if(tab==='history'){
   v.append(node('h2','Histórico'),node('p','Concluídas e canceladas · atualização mais recente primeiro.','subtle'));const history=tasks.filter(t=>!active(t)),list=sortedHistory(history.filter(t=>matchesSearch(t,searches.history)));countResults(list.length,history.length);let last=null;
   for(const t of list){const day=updated(t)?.day||'unknown';if(day!==last){v.append(node('h3',day==='unknown'?'Sem data registrada':day===today()?'Hoje · '+day.split('-').reverse().join('/'):day.split('-').reverse().join('/'),'history-group'));last=day;}v.append(taskCard(t,true))}
@@ -221,13 +255,114 @@ async function status(t,st){
  return {...prior,after:date};
 }
 async function writeStatus(t,state,date,completed){if(demo){t.a[7]=state;t.a[10]=date;t.a[11]=completed}else await batch([{range:"'Pendências'!H"+t.row,values:[[state]]},{range:"'Pendências'!K"+t.row+':L'+t.row,values:[[date,completed]]}]);await load()}
-async function completeWithUndo(t){const prior=await status(t,'Concluída');if(prior){offerUndo(prior);feedback('success','Conclusão confirmada.',true)}else feedback('info','A tarefa já estava concluída.',true)}
+// Optimistic completion queue. Only the H, K and L cells are written.
+function stateOf(a){return [String(a[7]??''),String(a[10]??''),String(a[11]??'')]}
+function sameState(a,b){return a.every((v,i)=>v===b[i])}
+function applyState(t,state){[t.a[7],t.a[10],t.a[11]]=state}
+function taskFor(id){return tasks.find(t=>t.a[0]===id)}
+function scopeNow(){return {file,token,demo,version:sessionVersion}}
+function sameSession(s){return s.version===sessionVersion&&s.file===file&&s.demo===demo}
+async function scopedApi(s,path,body){
+ if(!sameSession(s)||!s.token||s.token!==token||Date.now()>=expires)throw Error('Autorização expirada. Atualize os dados após reconectar.');
+ const res=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(s.file)+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+s.token,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});
+ if(!res.ok){const err=Error('Sheets: '+res.status);err.status=res.status;throw err}return res.json()
+}
+function repaintOptimistic(){
+ // Recalculate the affected view locally, without reading the server.
+ render();updateUndoLabel();
+}
+function scheduleFlush(){if(flushing||syncTimer!==null||!pendingOps.size)return;syncTimer=setTimeout(()=>{syncTimer=null;flushQueue().catch(e=>{syncUncertain=true;feedback('error',e.message||'Falha na sincronização. Atualize os dados.');setBusy(busy)})},40)}
+function completeWithUndo(t){
+ if(busy||syncUncertain||pendingOps.has(t.a[0]))return;
+ const x=taskFor(t.a[0]);if(!x||!active(x))return;
+ const before=stateOf(x.a),time=stamp(),after=['Concluída',time,time];
+ const op={id:x.a[0],title:x.a[2],row:x.row,before,after,scope:scopeNow(),phase:'queued',undoRequested:false,undo:false};
+ pendingOps.set(op.id,op);applyState(x,after);offerUndo({id:op.id,title:op.title,prior:before,after:time,scope:op.scope});repaintOptimistic();scheduleFlush();
+}
 async function undoCompletion(){
- const r=undoRecord;if(!r)throw Error('O prazo para desfazer terminou. Use Reabrir no histórico.');if(r.file!==file||r.demo!==demo){clearUndo();throw Error('A sessão mudou. Use o histórico.')}
- if(!demo)await load();const current=tasks.find(t=>t.a[0]===r.id);
- if(!current||current.a[7]!=='Concluída'||String(current.a[10]||'')!==r.after){clearUndo();throw Error('A tarefa foi alterada após a conclusão. Não vou sobrescrever a alteração.')}
- await writeStatus(current,r.state,stamp(),r.completed);const checked=tasks.find(t=>t.a[0]===r.id);if(checked?.a[7]!==r.state||String(checked.a[11]||'')!==r.completed)throw Error('Não foi possível confirmar a restauração.');
- clearUndo();feedback('success','Conclusão desfeita. Status anterior restaurado.',true)
+ const u=undoRecord;if(!u)throw Error('O prazo para desfazer terminou. Use Reabrir no histórico.');
+ if(!sameSession(u.scope)){clearUndo();throw Error('A sessão mudou. Use o histórico.')}
+ const x=taskFor(u.id),op=pendingOps.get(u.id);
+ if(!x||x.a[7]!=='Concluída'||String(x.a[10]||'')!==u.after){clearUndo();throw Error('A tarefa foi alterada. Atualize os dados.')}
+ if(op){
+  if(op.phase==='queued'){pendingOps.delete(op.id);applyState(x,op.before);clearUndo();repaintOptimistic();feedback('success','Conclusão desfeita antes da gravação.',true);return}
+  op.undoRequested=true;op.undoAfter=[u.prior[0],stamp(),u.prior[2]];applyState(x,op.undoAfter);clearUndo();repaintOptimistic();return;
+ }
+ const reverse={id:u.id,title:u.title,row:x.row,before:stateOf(x.a),after:[u.prior[0],stamp(),u.prior[2]],scope:scopeNow(),phase:'queued',undoRequested:false,undo:true};
+ pendingOps.set(reverse.id,reverse);applyState(x,reverse.after);clearUndo();repaintOptimistic();scheduleFlush()
+}
+async function readOpRows(s,ops){
+ const query=ops.map(op=>'ranges='+encodeURIComponent("'Pendências'!A"+op.row+':M'+op.row)).join('&');
+ const d=await scopedApi(s,'/values:batchGet?'+query),v=d.valueRanges||[];if(v.length!==ops.length)throw Error('Não foi possível verificar as linhas.');
+ return v.map(r=>r.values?.[0]||[])
+}
+function echoMatches(response,ops){
+ const r=response.responses||[];if(r.length!==ops.length*2)return false;
+ return ops.every((op,i)=>{
+  const h=r[i*2]?.updatedData,k=r[i*2+1]?.updatedData;
+  return h?.values?.[0]?.[0]===op.after[0]&&String(k?.values?.[0]?.[0]??'')===op.after[1]&&String(k?.values?.[0]?.[1]??'')===op.after[2]
+ })
+}
+function successOp(op){
+ if(pendingOps.get(op.id)!==op)return;
+ pendingOps.delete(op.id);
+ if(op.undoRequested){const x=taskFor(op.id);if(x){const inverse={...op,before:op.after,after:op.undoAfter,phase:'queued',undoRequested:false,undo:true};pendingOps.set(op.id,inverse)}}
+}
+function failOp(op,remote,uncertain=false){
+ if(pendingOps.get(op.id)!==op)return;pendingOps.delete(op.id);
+ const x=taskFor(op.id);if(x){if(remote?.[0]===op.id)x.a=remote.slice();else applyState(x,op.before)}
+ if(undoRecord?.id===op.id)clearUndo();
+ if(uncertain)syncUncertain=true;
+}
+async function flushQueue(){
+ if(flushing||!pendingOps.size)return;flushing=true;
+ const batchOps=[...pendingOps.values()].filter(o=>o.phase==='queued').slice(0,40),s=batchOps[0]?.scope;let failures=[],successes=0,changed=false;
+ try{
+  if(!s||!sameSession(s))return;
+  batchOps.forEach(op=>op.phase='inflight');
+  if(s.demo){for(const op of batchOps){successOp(op);successes++}return}
+  let remote;
+  try{remote=await readOpRows(s,batchOps)}catch(e){if(!sameSession(s))return;for(const op of batchOps){failOp(op,null,true);failures.push(op.id)}changed=true;return}
+  if(!sameSession(s))return;
+  const eligible=[];
+  for(let i=0;i<batchOps.length;i++){
+   const op=batchOps[i],a=remote[i];
+   if(a[0]!==op.id||!sameState(stateOf(a),op.before)){failOp(op,a,a[0]!==op.id);failures.push(op.id);changed=true;continue}
+   eligible.push(op)
+  }
+  if(!eligible.length)return;
+  const data=eligible.flatMap(op=>[{range:"'Pendências'!H"+op.row,values:[[op.after[0]]]},{range:"'Pendências'!K"+op.row+':L'+op.row,values:[[op.after[1],op.after[2]]]}]);
+  let response;
+  try{response=await scopedApi(s,'/values:batchUpdate',{valueInputOption:'RAW',includeValuesInResponse:true,responseValueRenderOption:'FORMATTED_VALUE',data})}catch{}
+  if(!sameSession(s))return;
+  if(response&&echoMatches(response,eligible)){for(const op of eligible){successOp(op);successes++}return}
+  // Unknown write result: read affected rows, never blindly retry.
+  let check;
+  try{check=await readOpRows(s,eligible)}catch{}
+  if(!sameSession(s))return;
+  for(let i=0;i<eligible.length;i++){
+   const op=eligible[i],a=check?.[i];
+   if(a?.[0]===op.id&&sameState(stateOf(a),op.after)){successOp(op);successes++}
+   else{failOp(op,a,!a||a[0]!==op.id);failures.push(op.id);changed=true}
+  }
+ }finally{
+  flushing=false;
+  if(s&&sameSession(s)){
+   if(syncUncertain){for(const op of [...pendingOps.values()]){failOp(op,null,true);failures.push(op.id)}changed=true}
+   if(changed)repaintOptimistic();else{updateUndoLabel();setBusy(busy)}
+   if(failures.length)feedback('error','Não confirmei a atualização de '+failures.join(', ')+'. '+(syncUncertain?'Atualize os dados antes de continuar.':'As tarefas foram reconciliadas com a planilha.'));
+   else if(successes&&!pendingOps.size){lastSync=Date.now();feedback('success','Alterações sincronizadas.',true)}
+   if(pendingOps.size)scheduleFlush()
+  }
+ }
+}
+async function backgroundRefresh(force=false){
+ if(demo||!token||busy||pendingOps.size||flushing||refreshing||syncUncertain||$('editor').open||$('focusDialog').open||document.visibilityState!=='visible')return;
+ if(Date.now()>=expires||!force&&Date.now()-lastSync<60000)return;
+ refreshing=true;const s=scopeNow();
+ try{const fresh=await snapshot((p,b)=>scopedApi(s,p,b));if(!sameSession(s)||busy||pendingOps.size||flushing||$('editor').open||$('focusDialog').open)return;if(adoptSnapshot(fresh))render()}
+ catch(e){if(sameSession(s)&&!busy&&!pendingOps.size){syncUncertain=true;feedback('error','Não foi possível atualizar os dados. Use Atualizar dados no menu.');setBusy(busy)}}
+ finally{refreshing=false}
 }
 function setEstimate(n){const value=estimate(n);$('estimateHours').value=value===null?'':String(Math.floor(value/60));$('estimateMinutes').value=value===null?'':String(value%60);syncPresets()}
 function editorEstimate(){const h=$('estimateHours').value,m=$('estimateMinutes').value;if(h===''&&m==='')return '';const hours=Number(h||0),mins=Number(m||0),n=hours*60+mins;if(!Number.isInteger(hours)||!Number.isInteger(mins)||hours<0||hours>168||mins<0||mins>59||n>10080)throw Error('Informe uma estimativa válida de até 168h.');return n||''}
@@ -235,7 +370,7 @@ function syncPresets(){let n;try{n=editorEstimate()}catch{n=''}document.querySel
 $('estimatePresets').onclick=e=>{const b=e.target.closest('[data-estimate]');if(b)setEstimate(Number(b.dataset.estimate))};$('estimateHours').oninput=syncPresets;$('estimateMinutes').oninput=syncPresets;
 function openEditor(t=null){editing=t;$('editTitle').textContent=t?'Editar tarefa':'Nova tarefa';$('description').value=t?.a[2]||'';$('category').value=t?.a[1]||'Trabalho';$('category').disabled=!!t;$('priority').value=t?.a[6]||'Média';setEstimate(t?.a[5]||'');const d=deadline(t?.a[4]);$('due').value=d?.day||'';$('clock').value=d?.time||'';$('editorError').hidden=true;$('editor').showModal()}
 $('add').onclick=()=>openEditor();$('close').onclick=()=>{if(!busy)$('editor').close()};$('editor').addEventListener('cancel',e=>{if(busy)e.preventDefault()});
-$('form').onsubmit=e=>{e.preventDefault();if(busy)return;setBusy(true);const save=$('saveTask');save.textContent='Salvando…';$('editorError').hidden=true;(async()=>{try{
+$('form').onsubmit=e=>{e.preventDefault();if(busy||pendingOps.size||syncUncertain)return;setBusy(true);const save=$('saveTask');save.textContent='Salvando…';$('editorError').hidden=true;(async()=>{try{
  const desc=$('description').value.trim(),cat=$('category').value,priority=$('priority').value,min=editorEstimate(),due=$('due').value+($('due').value&&$('clock').value?' '+$('clock').value:'');if(!desc)throw Error('Informe a descrição.');if($('clock').value&&!$('due').value)throw Error('Informe a data do prazo ou remova a hora.');
  if(!demo)await load();let taskId;
  if(editing){const t=tasks.find(x=>x.a[0]===editing.a[0]);if(!t)throw Error('Tarefa não encontrada.');taskId=t.a[0];if(demo)Object.assign(t.a,{2:desc,4:due,5:min,6:priority,10:stamp()});else await batch([{range:"'Pendências'!C"+t.row,values:[[desc]]},{range:"'Pendências'!E"+t.row+':G'+t.row,values:[[due,min,priority]]},{range:"'Pendências'!K"+t.row,values:[[stamp()]]}])}
@@ -283,9 +418,12 @@ async function decideMany(ids,approve){
  await load();for(const id of requested){const s=suggestions.find(t=>t.a[0]===id);if(s?.a[9]!==decision)throw Error('Não consegui confirmar a decisão de '+id+'. Atualize os dados.');if(approve){const linked=tasks.filter(t=>t.a[9]===id);if(linked.length!==1||linked[0].a[0]!==expected.get(id))throw Error('Não consegui confirmar a tarefa vinculada a '+id+'. Revise a planilha antes de repetir.')}}
  for(const id of requested)selectedSuggestions.delete(id);render();feedback('success',requested.length+' sugestão(ões) '+(approve?'aprovada(s)':'rejeitada(s)')+' e conferida(s).',true);
 }
-// A suspensão da tela não encerra a sessão. Tokens permanecem apenas em memória.
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!demo&&token){if(Date.now()>=expires){reset();note('Sessão expirada. Conecte novamente.')}else render();}});
-window.addEventListener('pageshow',()=>{if(!demo&&token&&Date.now()>=expires){reset();note('Sessão expirada. Conecte novamente.')}});
+// Synchronize changes made by ChatGPT while the app is visible and idle.
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!demo&&token){if(Date.now()>=expires){if(pendingOps.size||flushing){syncUncertain=true;setBusy(busy)}else{reset();note('Sessão expirada. Conecte novamente.')}}else backgroundRefresh()}});
+window.addEventListener('pageshow',()=>{if(!demo&&token&&Date.now()>=expires){if(pendingOps.size||flushing){syncUncertain=true;setBusy(busy)}else{reset();note('Sessão expirada. Conecte novamente.')}}else backgroundRefresh()});
+window.addEventListener('online',()=>backgroundRefresh(true));
+window.addEventListener('beforeunload',e=>{if(pendingOps.size||flushing){e.preventDefault();e.returnValue=''}});
+setInterval(()=>backgroundRefresh(),60000);
 
 /* Focus persistence — all writes target the currently authorized private spreadsheet. */
 async function focusAccess(s){
