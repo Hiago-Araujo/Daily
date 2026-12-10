@@ -14,14 +14,15 @@ const dayFormatter=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'
 const today=()=>dayFormatter.format(new Date());
 const note=x=>$('notice').textContent=x;
 let undoRecord=null,undoTimer=null,feedbackTimer=null;
-const pendingOps=new Map();let syncTimer=null,flushing=false,syncUncertain=false,refreshing=false,lastSync=0,sessionVersion=0,mutationVersion=0;const selectedSuggestions=new Set();const searches={tasks:'',history:'',triage:''};
+const pendingOps=new Map();let syncTimer=null,flushing=false,syncUncertain=false,refreshing=false,lastSync=0,sessionVersion=0,mutationVersion=0,syncConfirmedUntil=0,syncSuccessTimer=null;const selectedSuggestions=new Set();const searches={tasks:'',history:'',triage:''};
 const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
 const btn=(text,fn,label)=>{const b=node('button',text);b.type='button';b.onclick=()=>run(fn,label);return b};
 function feedback(kind,text,auto=false){clearTimeout(feedbackTimer);const box=$('operationFeedback');box.hidden=!text;box.dataset.kind=kind;$('operationMessage').textContent=text;$('operationSpinner').hidden=kind!=='loading';$('operationDismiss').hidden=kind==='loading';if(auto&&text)feedbackTimer=setTimeout(()=>{if(!busy)box.hidden=true},5500)}
 function syncUI(){
- const count=pendingOps.size,el=$('syncState');el.hidden=!count&&!syncUncertain;el.dataset.kind=syncUncertain?'error':'pending';
- el.textContent=syncUncertain?'Revisar sincronização':count?'Sincronizando '+count+'…':'';
- for(const id of ['add','logout','focusOpen'])$(id).disabled=busy||count>0||syncUncertain;
+ const count=pendingOps.size,el=$('syncState'),confirmed=Date.now()<syncConfirmedUntil;el.hidden=!count&&!syncUncertain&&!confirmed;el.dataset.kind=syncUncertain?'error':count?'pending':'success';
+ el.textContent=syncUncertain?'Revisar sincronização':count?'Sincronizando '+count+'…':confirmed?'Sincronizado':'';
+ for(const id of ['add','focusOpen'])$(id).disabled=busy||count>0||syncUncertain;
+ $('logout').disabled=busy||count>0;
  $('refresh').disabled=busy||count>0;
  $('undoComplete').disabled=busy||syncUncertain;
 }
@@ -47,7 +48,7 @@ function updateUndoLabel(){if(undoRecord)$('undoMessage').textContent=(pendingOp
 $('undoDismiss').onclick=clearUndo;
 $('undoComplete').onclick=()=>{if(!busy&&!syncUncertain)undoCompletion().catch(e=>feedback('error',e.message||'Não foi possível desfazer.'))};
 
-function reset(){sessionVersion++;clearTimeout(syncTimer);syncTimer=null;pendingOps.clear();syncUncertain=false;lastSync=0;clearUndo();syncUI();selectedSuggestions.clear();for(const k of Object.keys(searches))searches[k]='';$('taskSearch').value='';token='';expires=0;file='';demo=false;tasks=[];suggestions=[];agenda=[];focusRows=null;editing=null;tab='tasks';taskView='list';taskFilter='today';$('appMenu').open=false;for(const k of ['deadlineFilter','categoryFilter','durationFilter'])$(k).value='all';$('description').value='';$('view').replaceChildren();$('metrics').replaceChildren();$('editor').close();$('dashboard').hidden=true;$('tools').hidden=true;$('login').hidden=false}
+function reset(){sessionVersion++;syncConfirmedUntil=0;clearTimeout(syncSuccessTimer);clearTimeout(syncTimer);syncTimer=null;pendingOps.clear();syncUncertain=false;lastSync=0;clearUndo();syncUI();selectedSuggestions.clear();for(const k of Object.keys(searches))searches[k]='';$('taskSearch').value='';token='';expires=0;file='';demo=false;tasks=[];suggestions=[];agenda=[];focusRows=null;editing=null;tab='tasks';taskView='list';taskFilter='today';$('appMenu').open=false;for(const k of ['deadlineFilter','categoryFilter','durationFilter'])$(k).value='all';$('description').value='';$('view').replaceChildren();$('metrics').replaceChildren();$('editor').close();$('dashboard').hidden=true;$('tools').hidden=true;$('login').hidden=false}
 function auth(){return new Promise((ok,fail)=>{if(!window.google?.accounts?.oauth2)return fail(Error('Google Identity indisponível.'));google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope,callback:r=>{if(r.error)return fail(Error(r.error));token=r.access_token;expires=Date.now()+Number(r.expires_in||3600)*1000;ok()},error_callback:()=>fail(Error('Autorização cancelada ou bloqueada.'))}).requestAccessToken({prompt:''})})}
 function pick(){return new Promise((ok,fail)=>{if(!window.gapi)return fail(Error('Picker indisponível.'));gapi.load('picker',{callback:()=>{try{new google.picker.PickerBuilder().addView(new google.picker.DocsView(google.picker.ViewId.SPREADSHEETS)).setDeveloperKey(PICKER_KEY).setOAuthToken(token).setAppId(PROJECT_NUMBER).setOrigin(location.origin).setCallback(d=>{if(d.action===google.picker.Action.PICKED)ok(d.docs[0].id);if(d.action===google.picker.Action.CANCEL)fail(Error('Seleção cancelada.'))}).build().setVisible(true)}catch(e){fail(e)}},onerror:()=>fail(Error('Picker indisponível.')),timeout:15000,ontimeout:()=>fail(Error('Tempo limite do Picker.'))})})}
 async function api(path,body,method='POST'){if(!token||Date.now()>=expires){reset();throw Error('Sessão expirada. Conecte novamente.')}const res=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(file)+path,{method:body===undefined?'GET':method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});if(res.status===401){reset();throw Error('Sessão expirada.')}if(!res.ok){const err=Error('Sheets: '+res.status+' '+((await res.json().catch(()=>({}))).error?.message||''));err.status=res.status;throw err;}return res.json()}
@@ -277,7 +278,7 @@ function completeWithUndo(t){
  const x=taskFor(t.a[0]);if(!x||!active(x))return;
  const before=stateOf(x.a),time=stamp(),after=['Concluída',time,time];
  const op={id:x.a[0],title:x.a[2],row:x.row,before,after,scope:scopeNow(),phase:'queued',undoRequested:false,undo:false};
- mutationVersion++;pendingOps.set(op.id,op);applyState(x,after);offerUndo({id:op.id,title:op.title,prior:before,after:time,scope:op.scope});repaintOptimistic();scheduleFlush();
+ mutationVersion++;syncConfirmedUntil=0;pendingOps.set(op.id,op);applyState(x,after);offerUndo({id:op.id,title:op.title,prior:before,after:time,scope:op.scope});repaintOptimistic();scheduleFlush();
 }
 async function undoCompletion(){
  const u=undoRecord;if(!u)throw Error('O prazo para desfazer terminou. Use Reabrir no histórico.');
@@ -352,7 +353,7 @@ async function flushQueue(){
    if(syncUncertain){for(const op of [...pendingOps.values()]){failOp(op,null,true);failures.push(op.id)}changed=true}
    if(changed)repaintOptimistic();else{updateUndoLabel();setBusy(busy)}
    if(failures.length)feedback('error','Não confirmei a atualização de '+failures.join(', ')+'. '+(syncUncertain?'Atualize os dados antes de continuar.':'As tarefas foram reconciliadas com a planilha.'));
-   else if(successes&&!pendingOps.size){feedback('success','Alterações sincronizadas.',true)}
+   else if(successes&&!pendingOps.size){syncConfirmedUntil=Date.now()+2200;clearTimeout(syncSuccessTimer);syncUI();syncSuccessTimer=setTimeout(syncUI,2250)}
    if(pendingOps.size)scheduleFlush()
   }
  }
@@ -454,6 +455,7 @@ function equalFocusRow(actual,wanted,thought=false){
 }
 function focusRowData(row){return {values:row.map(v=>v===''?{}:{userEnteredValue:typeof v==='number'?{numberValue:v}:{stringValue:String(v)}})};}
 async function focusSave(s,row,thoughts){
+  mutationVersion++;
   if(s.demo){focusRows=[...(focusRows||[]),{a:row}];render();return;}
   const m=await focusAccess(s);
   const data=await focusRead(), expected=[[row],thoughts], requests=[];
@@ -474,6 +476,7 @@ async function focusSave(s,row,thoughts){
   focusRows=check[0].map(a=>({a}));render();
 }
 async function focusComplete(s){
+  mutationVersion++;
   if(!s.taskId)throw Error('Nenhuma pendência associada.');
   if(!s.demo)await focusAccess(s);
   if(!s.demo)await load();
