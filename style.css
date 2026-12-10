@@ -13,3 +13,50 @@
 #dashboardMascot{width:clamp(90px,19vw,184px);height:auto;aspect-ratio:1;object-fit:contain;flex:none}
 .compact #dashboardMascot{width:68px}
 @media(max-width:600px){#headerMascot{width:38px;height:38px}#loginMascot{width:min(100%,200px)}.dash-intro{gap:8px}#dashboardMascot{width:92px}.dash-intro h1{font-size:clamp(22px,6vw,32px)}}
+
+
+/* CapiDaily — Modo Foco */
+#focusOpen{background:#176b58;color:#fff;font-weight:750;white-space:nowrap}
+header:has(#focusOpen){position:sticky;top:0;z-index:10}
+#focusDialog{box-sizing:border-box;width:min(94vw,510px);max-height:92dvh;padding:0;border:1px solid #dde7ea;border-radius:22px;background:#f8fafb;color:#172b40;overflow:auto}
+#focusDialog::backdrop{background:#132638c7;backdrop-filter:blur(5px)}
+.focus-shell{padding:clamp(18px,4vw,30px)}
+.focus-kicker{display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:800;letter-spacing:1.8px;color:#647789;margin-bottom:14px}
+.focus-kicker img{object-fit:contain}
+.focus-accent{color:#176b58}
+#focusDialog h2{margin:0 0 8px;font-size:25px;line-height:1.2;letter-spacing:-.6px}
+.focus-muted{font-size:13px;color:#647789;line-height:1.55;overflow-wrap:anywhere}
+#focusDialog fieldset{margin:18px 0 12px;padding:0;border:0;min-width:0}
+#focusDialog legend,.focus-label{font-size:14px;font-weight:700;color:#30475a}
+#focusDialog legend{padding:0;margin-bottom:8px}
+#focusDialog .focus-check{display:flex;align-items:flex-start;gap:9px;font-size:13px;font-weight:400;line-height:1.5;color:#445c70;margin:9px 0}
+#focusDialog .focus-check input{width:18px;height:18px;margin:2px 0 0;flex:none;accent-color:#176b58;padding:0}
+#focusDialog .focus-label{margin:18px 0 12px}
+#focusDialog select,#focusDialog textarea,#focusDialog input[type=text],#focusDialog input[type=number]{margin-top:7px;font-size:14px;font-weight:400;border-radius:10px;border-color:#cbd9e1;padding:10px;width:100%;box-sizing:border-box}
+.focus-presets{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
+.focus-presets button{padding:9px 4px;background:#eaf0f2;color:#456073;border:1px solid transparent;font-size:12px;font-weight:600;white-space:nowrap}
+.focus-presets button.selected{background:#d5ebe3;color:#145944;border-color:#16846b}
+.focus-time-label{display:flex;gap:10px;align-items:center;font-size:12px;color:#647789;margin-top:8px}
+#focusDialog .focus-time-label input{width:76px;margin:0}
+#focusWarning:not(:empty){border-radius:9px;background:#fff2df;color:#955526;padding:10px;font-size:13px}
+#focusNotice:not(:empty){border-radius:9px;background:#e1efe9;color:#165b48;padding:11px;font-size:13px;margin-bottom:12px;overflow-wrap:anywhere}
+.focus-options{border-top:1px solid #dce6ea;margin-top:14px;padding-top:6px}
+.focus-actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:16px}
+.focus-actions button{flex:1;min-width:110px;font-weight:650}
+#focusDialog button.secondary{background:#edf2f4;color:#334c60;border:1px solid #d4dfe5}
+.focus-center{text-align:center}
+.focus-capy{display:block;width:min(170px,40vw);height:auto;aspect-ratio:1;object-fit:contain;margin:0 auto 8px}
+#focusActivity{overflow-wrap:anywhere;font-size:21px}
+#focusTarget{margin:5px 0 9px}
+.focus-clock-wrap{position:relative;width:min(240px,65vw);aspect-ratio:1;margin:8px auto 12px}
+.focus-clock-wrap svg{display:block;width:100%;height:100%}
+.focus-clock-text{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
+#focusClock{font-variant-numeric:tabular-nums;letter-spacing:-1.8px;font-weight:750;font-size:clamp(40px,11vw,54px);line-height:1}
+#focusState{font-size:10px;letter-spacing:2px;font-weight:700;color:#647789}
+.focus-text-button{background:transparent!important;color:#536e82!important;border:0;font-size:13px;margin-top:6px}
+#focusParking{padding:12px;border-radius:12px;background:white;border:1px solid #dce6ea;margin-top:12px}
+.focus-result{display:flex;flex-direction:column;align-items:center;gap:6px;background:#e8f3ed;border-radius:15px;padding:20px;margin:16px 0;color:#286b54}
+.focus-result strong{font-size:40px;line-height:1.1;font-variant-numeric:tabular-nums;letter-spacing:-1px}
+.focus-result span,.focus-result small{font-size:13px}
+#focusDialog button:focus-visible,#focusDialog input:focus-visible,#focusDialog select:focus-visible,#focusDialog textarea:focus-visible{outline:2px solid #16846b;outline-offset:2px}
+@media(max-width:600px){#focusOpen{position:fixed;bottom:max(16px,env(safe-area-inset-bottom));right:14px;z-index:11;padding:12px 16px;border-radius:24px;box-shadow:0 4px 15px #172b4033;min-width:120px}header:has(#focusOpen){position:relative;z-index:auto}body:has(#tools:not([hidden])) main{padding-bottom:74px}#focusDialog{width:calc(100vw - 18px);max-height:94dvh;border-radius:17px}.focus-shell{padding:18px}.focus-presets button{font-size:11px}}
