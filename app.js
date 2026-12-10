@@ -160,6 +160,7 @@ function showAgenda(v,plan,open){
  const unscheduled=open.filter(t=>isToday(t,plan)&&!plan.ids.has(t.a[0])).sort(sortTasks);groupTasks(v,'De hoje, sem horário na agenda',unscheduled)
 }
 function render(){
+ try{
  const open=tasks.filter(active),pending=suggestions.filter(t=>t.a[9]==='Aguardando aprovação'),plan=planToday();
  $('date').textContent=new Intl.DateTimeFormat('pt-BR',{dateStyle:'full',timeZone:zone}).format(new Date())+(demo?' · Demonstração':'');
  $('triageCount').hidden=!pending.length;$('triageCount').textContent=String(pending.length);
@@ -184,6 +185,7 @@ function render(){
   renderTriage(v,pending);
 
  }
+ }finally{setBusy(busy)}
 }
 function renderTriage(v,pending){
  const currentIds=new Set(pending.map(t=>t.a[0]));for(const id of selectedSuggestions)if(!currentIds.has(id))selectedSuggestions.delete(id);
@@ -232,7 +234,7 @@ function editorEstimate(){const h=$('estimateHours').value,m=$('estimateMinutes'
 function syncPresets(){let n;try{n=editorEstimate()}catch{n=''}document.querySelectorAll('[data-estimate]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.estimate)===n)))}
 $('estimatePresets').onclick=e=>{const b=e.target.closest('[data-estimate]');if(b)setEstimate(Number(b.dataset.estimate))};$('estimateHours').oninput=syncPresets;$('estimateMinutes').oninput=syncPresets;
 function openEditor(t=null){editing=t;$('editTitle').textContent=t?'Editar tarefa':'Nova tarefa';$('description').value=t?.a[2]||'';$('category').value=t?.a[1]||'Trabalho';$('category').disabled=!!t;$('priority').value=t?.a[6]||'Média';setEstimate(t?.a[5]||'');const d=deadline(t?.a[4]);$('due').value=d?.day||'';$('clock').value=d?.time||'';$('editorError').hidden=true;$('editor').showModal()}
-$('add').onclick=()=>openEditor();$('close').onclick=()=>$('editor').close();
+$('add').onclick=()=>openEditor();$('close').onclick=()=>{if(!busy)$('editor').close()};$('editor').addEventListener('cancel',e=>{if(busy)e.preventDefault()});
 $('form').onsubmit=e=>{e.preventDefault();if(busy)return;setBusy(true);const save=$('saveTask');save.textContent='Salvando…';$('editorError').hidden=true;(async()=>{try{
  const desc=$('description').value.trim(),cat=$('category').value,priority=$('priority').value,min=editorEstimate(),due=$('due').value+($('due').value&&$('clock').value?' '+$('clock').value:'');if(!desc)throw Error('Informe a descrição.');if($('clock').value&&!$('due').value)throw Error('Informe a data do prazo ou remova a hora.');
  if(!demo)await load();let taskId;
