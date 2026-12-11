@@ -2,7 +2,7 @@
 export function initFocus(bridge) {
   const $=id=>document.getElementById(id);
   const dialog=$('focusDialog'), button=$('focusOpen');
-  let session=null, interval=null, saving=false, audio=null, wake=null, saved=false, completing=false;
+  let session=null, interval=null, saving=false, audio=null, wake=null, wakePending=false, saved=false, completing=false;
   const fmtDay=t=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}).format(new Date(t));
   const fmtTime=t=>new Intl.DateTimeFormat('en-GB',{timeZone:'America/Sao_Paulo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(t));
   const uuid=()=>globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
@@ -54,7 +54,7 @@ export function initFocus(bridge) {
     const next=ctx.agenda.filter(t=>t.a[0]===fmtDay(Date.now())).map(t=>t.a[8]||'').sort().at(-1);
     const planned=ctx.agenda.find(t=>t.a[0]===fmtDay(Date.now())&&t.a[8]===next&&t.a[6]==='Tarefa'&&t.a[1]<=fmtTime(Date.now())&&t.a[2]>fmtTime(Date.now()));
     const suggested=String(planned?.a[4]||'').split(',').map(x=>x.trim()).find(id=>Array.from(select.options).some(o=>o.value===id));
-    select.value=suggested||'';$('focusCustom').value='';$('focusCustomWrap').hidden=true;$('focusCustom').required=false;$('focusGoal').value='';$('focusMinutes').value='25';$('focusSound').checked=true;$('focusKeepAwake').checked=false;
+    select.value=suggested||'';$('focusCustom').value='';$('focusCustomWrap').hidden=true;$('focusCustom').required=false;$('focusGoal').value='';$('focusMinutes').value='25';$('focusSound').checked=true;$('focusKeepAwake').checked=true;
     $('focusPrep').querySelectorAll('input[type=checkbox]').forEach(x=>x.checked=false);
     attempted=false;reviewAttempted=false;message('');stage('setup');showDuration();prepCount();validate();if(!dialog.open)dialog.showModal();dialog.scrollTop=0;
   }
@@ -87,9 +87,18 @@ export function initFocus(bridge) {
     try{const C=window.AudioContext||window.webkitAudioContext;if(C){audio=new C();audio.resume().catch(()=>{});}}catch{}
   }
   function beep(){if(!session?.sound||!audio)return;try{if(audio.state!=='running')return;for(let i=0;i<3;i++){const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime+i*.25;o.frequency.value=i===2?784:523;g.gain.setValueAtTime(.001,t);g.gain.exponentialRampToValueAtTime(.12,t+.02);g.gain.exponentialRampToValueAtTime(.001,t+.19);o.connect(g);g.connect(audio.destination);o.start(t);o.stop(t+.2);}}catch{}}
+  function wantsWake(){return Boolean(session?.keepAwake&&!session.ended&&dialog.open&&document.visibilityState==='visible');}
   async function acquireWake(){
-    if(!session?.keepAwake||!session.running||document.visibilityState!=='visible'||!navigator.wakeLock||wake)return;
-    try{const w=await navigator.wakeLock.request('screen');if(!session?.running||session.ended){await w.release();return;}wake=w;w.addEventListener('release',()=>{if(wake===w)wake=null;});}catch{}
+    if(!wantsWake()||wake||wakePending)return;
+    if(!navigator.wakeLock){message('Este navegador não permite manter a tela ligada automaticamente.');return;}
+    const owner=session;wakePending=true;
+    try{
+      const w=await navigator.wakeLock.request('screen');
+      if(session!==owner||!wantsWake()){await w.release();return;}
+      wake=w;message('Tela mantida ligada durante a sessão.');
+      w.addEventListener('release',()=>{if(wake===w){wake=null;if(wantsWake())message('Proteção de tela suspensa pelo dispositivo. Será tentada novamente ao retornar.');}});
+    }catch{if(session===owner&&wantsWake())message('Não foi possível manter a tela ligada. Confira as configurações de bateria.');}
+    finally{wakePending=false;if(session!==owner&&wantsWake())acquireWake();}
   }
   function releaseWake(){const w=wake;wake=null;if(w)w.release().catch(()=>{});}
   function start(){
@@ -106,7 +115,7 @@ export function initFocus(bridge) {
   }
   function toggle(){
     if(!session||session.ended)return;
-    const now=Date.now();if(session.running){const r=remain(now);if(!r){end('Tempo esgotado');return;}session.remaining=r;session.running=false;session.pauseStarted=now;session.interruptions++;releaseWake();}else{session.pauseMs+=Math.max(0,now-session.pauseStarted);session.pauseStarted=null;session.running=true;session.deadline=now+session.remaining;acquireWake();}
+    const now=Date.now();if(session.running){const r=remain(now);if(!r){end('Tempo esgotado');return;}session.remaining=r;session.running=false;session.pauseStarted=now;session.interruptions++;acquireWake();}else{session.pauseMs+=Math.max(0,now-session.pauseStarted);session.pauseStarted=null;session.running=true;session.deadline=now+session.remaining;acquireWake();}
     draw();
   }
   function park(){
